@@ -20,6 +20,11 @@ declare global {
 				endpoints: {
 					/** HAProxy Editor API base URL. */
 					apiUrl: string;
+					/**
+					 * Grafana base URL hosting the "HAProxy — Audience" dashboard.
+					 * Empty or absent hides the statistics links.
+					 */
+					grafanaUrl?: string;
 				};
 			};
 			/** Application router used by non-component navigation helpers. */

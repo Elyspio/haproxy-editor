@@ -182,18 +182,7 @@ export function ConfigurationDraftProvider({ children }: Readonly<{ children: Re
 			completeSave,
 			abortSave: unlockDraft,
 		}),
-		[
-			captureSnapshotForSave,
-			completeSave,
-			discardSnapshotChanges,
-			hasUnsavedChanges,
-			hydrationStatus,
-			isDraftLocked,
-			retryHydration,
-			snapshot,
-			unlockDraft,
-			updateSnapshot,
-		],
+		[captureSnapshotForSave, completeSave, discardSnapshotChanges, hasUnsavedChanges, hydrationStatus, isDraftLocked, retryHydration, snapshot, unlockDraft, updateSnapshot],
 	);
 
 	return <ConfigurationDraftContext.Provider value={value}>{children}</ConfigurationDraftContext.Provider>;

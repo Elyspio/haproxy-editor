@@ -13,6 +13,7 @@ describe("convertSnapshotToFlow", () => {
 					name: "fe_main",
 					mode: "http",
 					defaultBackend: "be_main",
+					logFormat: null,
 					binds: [{ name: "public", address: "0.0.0.0", port: 80, extra: null }],
 					acls: [{ name: "host_acl", criterion: "hdr(host)", value: "example.com" }],
 					backendSwitchingRules: [{ backendName: "be_main", cond: "if", condTest: "host_acl" }],
