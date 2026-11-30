@@ -70,27 +70,27 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
   - each `*Module.cs` registers a slice of the application
   - `CoreModule` and adapter modules use assembly scanning to register services/adapters
 
-- The API surface is intentionally narrow. `HaproxyEndpoints` exposes authenticated `/haproxy` endpoints for:
-  - config read
-  - config write
-  - config validation
-  - dashboard snapshot read
+- The API surface is intentionally narrow. Controllers under `Haproxy.Editor.WebApi\Controllers` expose:
+  - `/config`: config read, write and validation (authenticated)
+  - `/dashboard`: dashboard snapshot read (authenticated)
+  - `/exposures` and `/schema` (authenticated), plus the MCP server on `/mcp`
+  - `/metrics`: anonymous Prometheus target serving `haproxy_editor_backend_route_info`, which maps each backend to the frontends routing to it. It is hidden from Swagger. Grafana's "HAProxy — Traffic" dashboard joins it on `proxy` with the HAProxy exporter's `haproxy_backend_*` series.
 
 - `HaproxyService` is the main backend orchestrator. It translates HAProxy Data Plane resources into shared snapshot models and uses transaction-based writes for save/validate flows.
 
-- `Haproxy.Editor.Front` is a React + Redux Toolkit + Inversify app.
+- `Haproxy.Editor.Front` is a React + TanStack Query + Inversify app. There is no Redux.
   - React Router is assembled in `src\view\App.tsx`
-  - the Redux store is created in `src\store\store.shared.ts`
+  - server state goes through TanStack Query hooks in `src\core\api\queries.ts` and `mutations.ts`
+  - shared client state lives in React contexts under `src\view\context` (configuration draft, auth, theme, workspace navigation)
   - DI is assembled in `src\core\di`
   - API-facing services live in `src\core\services`
 
-- Frontend state is organized by modules under `src\store\modules\auth`, `config`, and `dashboard`.
-  - async behavior is handled through custom thunk helpers in `src\store\utils\utils.actions.ts`
-  - services are resolved from the Inversify container through thunk `extraArgument`, not imported ad hoc in reducers/components
+- `src\store\modules\config` and `dashboard` hold only types and pure mapping utils, not a store.
 
 - Runtime frontend config is read from `window["haproxy-editor"]`.
   - `config.endpoints.apiUrl` is used by `src\core\apis\api.ts`
-  - the router and Redux store are also attached to the same window namespace for app-wide access
+  - `config.endpoints.grafanaUrl` feeds the Grafana links in `src\core\services\grafana.utils.ts`; leave it empty to hide them
+  - the router is also attached to the same window namespace for navigation outside components
 
 ## Key conventions
 
@@ -107,10 +107,10 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
   - save starts a transaction, applies changes, and commits it
   - keep new write flows consistent with that pattern
 
-- Frontend async actions should follow the existing helper pattern instead of raw `createAsyncThunk`.
-  - use `createAsyncActionGenerator(...)`
-  - resolve services with `getService(ServiceClass, extra)`
-  - keep side effects in thunk actions and service classes, not inside React components
+- Frontend data fetching goes through the query and mutation hooks.
+  - add a hook to `src\core\api\queries.ts` or `mutations.ts`, with its key in `qk`
+  - resolve services inside the hook with `container.get(ServiceClass)`
+  - keep side effects in hooks and service classes, not inside React components
 
 - Keep generated clients as generated code.
   - do not hand-edit `Haproxy.Editor.Api\Haproxy.Editor.Adapters.Haproxy\Connected Services\Haproxy\HaproxyClient.cs`
