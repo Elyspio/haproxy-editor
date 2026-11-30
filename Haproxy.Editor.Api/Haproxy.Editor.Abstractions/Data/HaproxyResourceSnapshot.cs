@@ -35,6 +35,12 @@ public sealed record HaproxyFrontendResource
 
 	public string? DefaultBackend { get; init; }
 
+	/// <summary>
+	///     The frontend's <c>log-format</c>. HAProxy accepts a single argument here, so a format
+	///     containing spaces has to arrive already quoted — the Data Plane API writes the value verbatim.
+	/// </summary>
+	public string? LogFormat { get; init; }
+
 	public List<HaproxyBindResource> Binds { get; init; } = [];
 
 	public List<HaproxyAclResource> Acls { get; init; } = [];

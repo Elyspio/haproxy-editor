@@ -1,6 +1,6 @@
 import { alpha, useTheme } from "@mui/material/styles";
 import { AppBar, Avatar, Box, IconButton, InputAdornment, List, ListItemButton, ListItemText, Paper, Stack, TextField, Toolbar, Tooltip, Typography } from "@mui/material";
-import { DarkModeOutlined, LightModeOutlined, LogoutOutlined, Menu, Search, ViewSidebarOutlined } from "@mui/icons-material";
+import { DarkModeOutlined, InsightsOutlined, SpeedOutlined, LightModeOutlined, LogoutOutlined, Menu, Search, ViewSidebarOutlined } from "@mui/icons-material";
 import { Link, useLocation, useNavigate } from "react-router";
 import { ReactNode, useDeferredValue, useMemo, useState } from "react";
 import { useAuth } from "@/view/context/auth.context";
@@ -8,6 +8,7 @@ import { createEmptyDashboardSnapshot, searchDashboardSnapshot, serializeSelecti
 import { useConfigurationDraft } from "@/view/context/configuration-draft.context";
 import { useThemeMode } from "@/view/context/theme-mode.context";
 import { useWorkspaceNavigation } from "@/view/context/workspace-navigation.context";
+import { getAudienceOverviewUrl, getTrafficOverviewUrl } from "@services/grafana.utils";
 import { useDashboardQuery } from "@/core/api/queries";
 
 /** Content and navigation controls rendered by the dashboard header. */
@@ -26,6 +27,8 @@ export function DashboardHeader({ logo, menuOpen, onToggleMenu }: DashboardHeade
 	const location = useLocation();
 	const { user, signOut } = useAuth();
 	const { themeMode, setThemeMode } = useThemeMode();
+	const audienceOverviewUrl = getAudienceOverviewUrl();
+	const trafficOverviewUrl = getTrafficOverviewUrl();
 	const { snapshot } = useConfigurationDraft();
 	const { setSelection } = useWorkspaceNavigation();
 	const { data: dashboard } = useDashboardQuery();
@@ -116,6 +119,22 @@ export function DashboardHeader({ logo, menuOpen, onToggleMenu }: DashboardHeade
 				</Box>
 
 				<Stack direction="row" spacing={1} sx={{ alignItems: "center", ml: "auto" }}>
+					{trafficOverviewUrl ? (
+						<Tooltip title="Requests per second for each frontend → backend route (Grafana)" arrow>
+							<IconButton color="inherit" component="a" href={trafficOverviewUrl} target="_blank" rel="noreferrer" aria-label="Open route traffic in Grafana">
+								<SpeedOutlined />
+							</IconButton>
+						</Tooltip>
+					) : null}
+
+					{audienceOverviewUrl ? (
+						<Tooltip title="Visitors and audience for every exposition (Grafana)" arrow>
+							<IconButton color="inherit" component="a" href={audienceOverviewUrl} target="_blank" rel="noreferrer">
+								<InsightsOutlined />
+							</IconButton>
+						</Tooltip>
+					) : null}
+
 					<IconButton color="inherit" onClick={() => setThemeMode(themeMode === "dark" ? "light" : "dark")}>
 						{themeMode === "dark" ? <LightModeOutlined /> : <DarkModeOutlined />}
 					</IconButton>

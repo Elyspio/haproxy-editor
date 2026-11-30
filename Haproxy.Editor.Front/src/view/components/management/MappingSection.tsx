@@ -1,4 +1,4 @@
-import { Add, HubOutlined } from "@mui/icons-material";
+import { Add, HubOutlined, InsightsOutlined } from "@mui/icons-material";
 import { Box, Button, Chip, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import { alpha, type Theme, useTheme } from "@mui/material/styles";
 import { DataGrid, type GridColDef, type GridRowSelectionModel } from "@mui/x-data-grid";
@@ -7,6 +7,7 @@ import type { HaproxyFrontendResource, HaproxyResourceSnapshot } from "@modules/
 import type { DashboardSelection } from "@modules/dashboard/dashboard.types";
 import { resolveAclPresetState } from "./acl.utils";
 import { getConditionAclNames } from "./condition-expression.utils";
+import { getAudienceUrlForHost } from "@services/grafana.utils";
 import { Panel } from "./ManagementWorkspace.shared";
 import { ConditionExpressionEditor } from "./ConditionExpressionEditor";
 
@@ -418,6 +419,20 @@ export function MappingSection({
 											<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
 												<Chip size="small" variant="outlined" label={selectedRuleRow.routeKind} />
 												<BackendMarker backendName={selectedRule.backendName || "No backend"} />
+												{/* Audience is measured per HTTP Host, so only host-based routes have their own view. */}
+												{selectedRuleRow.routeKind === "Hostname" && getAudienceUrlForHost(selectedRuleRow.routeLabel) ? (
+													<Chip
+														size="small"
+														variant="outlined"
+														clickable
+														component="a"
+														href={getAudienceUrlForHost(selectedRuleRow.routeLabel)}
+														target="_blank"
+														rel="noreferrer"
+														icon={<InsightsOutlined fontSize="small" />}
+														label="Statistics"
+													/>
+												) : null}
 											</Stack>
 
 											<TextField
