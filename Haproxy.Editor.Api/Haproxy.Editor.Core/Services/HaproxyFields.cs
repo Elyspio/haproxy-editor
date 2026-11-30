@@ -18,7 +18,7 @@ internal static class HaproxyFields
 	public static readonly IReadOnlySet<string> Backend = Own(typeof(Generated.Backend), "name", "mode", "balance", "adv_check", "default_server");
 
 	/// <inheritdoc cref="Backend" />
-	public static readonly IReadOnlySet<string> Frontend = Own(typeof(Generated.Frontend), "name", "mode", "default_backend");
+	public static readonly IReadOnlySet<string> Frontend = Own(typeof(Generated.Frontend), "name", "mode", "default_backend", "log_format");
 
 	public static readonly IReadOnlySet<string> Server = Own(declaringType: null, "name", "address", "port", "check", "ssl", "verify");
 

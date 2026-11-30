@@ -121,6 +121,24 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
 
 - The Vite dev server proxies `/api` to `https://localhost:7252` and strips the `/api` prefix. Keep that in mind when debugging frontend-to-API traffic locally.
 
+## Commit messages
+
+Subject line only — no body, and no trailers (in particular, never add `Co-Authored-By`).
+
+```text
+<Scope> -- <Imperative summary>
+```
+
+`<Scope>` is `Backend`, `Front`, or `All` when the change spans both.
+
+```text
+All -- Harden configuration workflows and dashboard performance
+Front -- Redesign HAProxy management and exposure workflows
+Backend -- Refactor HAProxy preview UI with line numbers, syntax highlighting, and balance algorithm dropdown
+```
+
+Merged pull requests keep their ` (#N)` suffix; commits made directly on a branch have none.
+
 ## Codex-specific working style
 
 - Verify behaviour changes against a running stack rather than reasoning about them. Start Aspire when needed and stop it afterwards.
