@@ -44,6 +44,7 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
   - `pnpm test:e2e`
 - The suite is intentionally separate from `dotnet test --solution .\Haproxy.Editor.slnx` because container startup makes it much slower than the unit and integration suites.
 - `Haproxy.Editor.AppHost\haproxy` holds a real production configuration. Playwright copies it to a temporary directory and re-points the container bind mount there, so a test run never edits the tracked `haproxy.cfg`. Keep that behaviour when adding tests.
+- The Data Plane API credentials in that folder (`haproxy.cfg`, `haproxy.cfg.lkg`, `dataplaneapi.yml`) and in `Haproxy.Editor.WebApi/appsettings.json` are a local-dev placeholder. When refreshing the folder from production, never copy the production `userlist` password: this repository is public.
 
 ### Local orchestration
 
