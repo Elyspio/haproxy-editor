@@ -1,9 +1,10 @@
-import { Add, DeleteOutlined, LanOutlined } from "@mui/icons-material";
+import { Add, DeleteOutlined, InsightsOutlined, LanOutlined } from "@mui/icons-material";
 import { Box, Button, Chip, Divider, MenuItem, Stack, TextField, Tooltip, Typography } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { HaproxyFrontendResource, HaproxyResourceSnapshot } from "@modules/config/config.types";
 import type { DashboardSelection } from "@modules/dashboard/dashboard.types";
 import { parseExtra } from "@modules/config/config.utils";
+import { getAudienceUrlForFrontend } from "@services/grafana.utils";
 import { ConfigPreview, Panel, SectionHeader } from "./ManagementWorkspace.shared";
 import { AdvancedOptionsEditor, useSchemaFields } from "./AdvancedOptionsEditor";
 
@@ -67,6 +68,7 @@ export function FrontendManagementSection({
 	const theme = useTheme();
 	const frontendFields = useSchemaFields("frontend");
 	const bindFields = useSchemaFields("bind");
+	const frontendAudienceUrl = frontendContext ? getAudienceUrlForFrontend(frontendContext.name) : undefined;
 
 	return (
 		<Panel
@@ -87,6 +89,7 @@ export function FrontendManagementSection({
 									name: frontendName,
 									mode: "http",
 									defaultBackend: draft.backends[0]?.name ?? null,
+									logFormat: null,
 									binds: [{ name: `${frontendName}_bind`, address: "0.0.0.0", port: 80, extra: null }],
 									acls: [],
 									backendSwitchingRules: [],
@@ -178,6 +181,23 @@ export function FrontendManagementSection({
 								</TextField>
 							</Stack>
 
+							<TextField
+								size="small"
+								label="Log format"
+								fullWidth
+								multiline
+								maxRows={4}
+								placeholder='"%{+json}o %(ts)tr %(fe)f %(src)ci %(status)ST"'
+								helperText="HAProxy takes a single argument here, so a format containing spaces must be quoted. Leave empty to inherit the defaults section."
+								value={frontendContext.logFormat ?? ""}
+								onChange={(event) =>
+									updateSnapshot((draft) => {
+										const frontend = draft.frontends.find((item) => item.name === frontendContext.name);
+										if (frontend) frontend.logFormat = event.target.value || null;
+									})
+								}
+							/>
+
 							<AdvancedOptionsEditor
 								section="frontend"
 								testId="advanced-frontend"
@@ -236,6 +256,24 @@ export function FrontendManagementSection({
 											}}
 										/>
 									</Tooltip>
+									{frontendAudienceUrl ? (
+										<Tooltip title="Traffic, unique visitors and geographic origin for this frontend" arrow>
+											<Chip
+												label="Statistics"
+												variant="outlined"
+												clickable
+												component="a"
+												href={frontendAudienceUrl}
+												target="_blank"
+												rel="noreferrer"
+												icon={<InsightsOutlined fontSize="small" />}
+												sx={{
+													borderColor: alpha(theme.palette.primary.main, 0.28),
+													"&:hover": { backgroundColor: alpha(theme.palette.primary.main, 0.08) },
+												}}
+											/>
+										</Tooltip>
+									) : null}
 								</Stack>
 							</Box>
 
