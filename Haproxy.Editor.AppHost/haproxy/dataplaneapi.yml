@@ -14,7 +14,7 @@ dataplaneapi:
   user:
   - name: admin
     insecure: true
-    password: 651zdaz651d65za465d8912302139
+    password: local-dev-only-not-a-secret
 haproxy:
   config_file: /usr/local/etc/haproxy/haproxy.cfg
   haproxy_bin: /usr/local/sbin/haproxy
