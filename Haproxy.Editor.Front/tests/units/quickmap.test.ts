@@ -30,6 +30,7 @@ function createTestSnapshot(overrides?: Partial<HaproxyResourceSnapshot>): Hapro
 				name: "fe_main",
 				mode: "http",
 				defaultBackend: null,
+				logFormat: null,
 				binds: [{ name: "fe_main_bind", address: "0.0.0.0", port: 80, extra: null }],
 				acls: [
 					{ name: "is_auth", criterion: "path_beg", value: "/auth" },

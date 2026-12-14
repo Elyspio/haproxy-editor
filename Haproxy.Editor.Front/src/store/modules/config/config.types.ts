@@ -56,6 +56,8 @@ export type HaproxyFrontendResource = {
 	name: string;
 	mode: string | null;
 	defaultBackend: string | null;
+	/** HAProxy takes a single argument for `log-format`, so a format with spaces stays quoted. */
+	logFormat: string | null;
 	binds: HaproxyBindResource[];
 	acls: HaproxyAclResource[];
 	backendSwitchingRules: HaproxyBackendSwitchingRuleResource[];

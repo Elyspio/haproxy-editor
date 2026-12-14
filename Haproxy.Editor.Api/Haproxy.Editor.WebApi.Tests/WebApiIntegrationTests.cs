@@ -95,6 +95,12 @@ public class WebApiIntegrationTests : IAsyncLifetime
 		dashboard.Summary.RuntimeStatus.ShouldBe(RuntimeStatus.Up);
 		dashboard.Backends.Count.ShouldBe(1);
 		dashboard.Backends[0].HealthyServers.ShouldBe(1);
+
+		var metricsResponse = await client.GetAsync("/metrics", cancellationToken);
+		metricsResponse.StatusCode.ShouldBe(HttpStatusCode.OK, await BuildFailureDetails(metricsResponse));
+		metricsResponse.Content.Headers.ContentType?.MediaType.ShouldBe("text/plain");
+		var metrics = await metricsResponse.Content.ReadAsStringAsync(cancellationToken);
+		metrics.ShouldContain($"haproxy_editor_backend_route_info{{proxy=\"{snapshot.Backends[0].Name}\"");
 	}
 
 	private async Task<string?> BuildFailureDetails(HttpResponseMessage response)

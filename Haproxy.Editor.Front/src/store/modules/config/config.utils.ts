@@ -187,6 +187,7 @@ function ensureFrontends(value: unknown): HaproxyFrontendResource[] {
 			name: asStringOrFallback(item.name),
 			mode: asString(item.mode),
 			defaultBackend: asString(item.defaultBackend),
+			logFormat: asString(item.logFormat),
 			binds: ensureBinds(item.binds),
 			acls: ensureAcls(item.acls),
 			backendSwitchingRules: ensureRules(item.backendSwitchingRules),

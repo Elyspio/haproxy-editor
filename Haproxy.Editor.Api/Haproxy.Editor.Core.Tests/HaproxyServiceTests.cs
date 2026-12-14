@@ -29,7 +29,12 @@ public class HaproxyServiceTests : IDisposable
 			new Generated.Defaults { Name = "defaults_main", Mode = Generated.Defaults_baseMode.Http },
 		]);
 		client.GetFrontendsAsync(null, true, Arg.Any<CancellationToken>()).Returns([
-			new Generated.Frontend { Name = "fe_main", Mode = Generated.Frontend_baseMode.Http },
+			new Generated.Frontend
+			{
+				Name = "fe_main",
+				Mode = Generated.Frontend_baseMode.Http,
+				Log_format = "\"%{+json}o %(src)ci %(status)ST\"",
+			},
 		]);
 		client.GetBackendsAsync(null, true, Arg.Any<CancellationToken>()).Returns([
 			new Generated.Backend { Name = "be_main", Mode = Generated.Backend_baseMode.Http, Adv_check = Generated.Backend_baseAdv_check.TcpCheck },
@@ -55,6 +60,9 @@ public class HaproxyServiceTests : IDisposable
 		result.Summary.ServerCount.ShouldBe(1);
 		result.Frontends[0].Binds[0].Address.ShouldBe("127.0.0.1");
 		result.Frontends[0].Acls[0].Name.ShouldBe("host_acl");
+		result.Frontends[0].LogFormat.ShouldBe("\"%{+json}o %(src)ci %(status)ST\"");
+		// Explicitly modelled, so it must not also leak through the `extra` passthrough.
+		result.Frontends[0].Extra.ShouldBeNull();
 		result.Backends[0].AdvCheck.ShouldBe("tcp-check");
 		result.Backends[0].Servers[0].Name.ShouldBe("app_1");
 	}

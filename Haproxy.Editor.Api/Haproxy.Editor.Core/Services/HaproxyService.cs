@@ -568,6 +568,7 @@ public class HaproxyService : IHaproxyService
 				Name = frontend.Name,
 				Mode = ToApiString(frontend.Mode),
 				DefaultBackend = frontend.Default_backend,
+				LogFormat = frontend.Log_format,
 				Binds = (await bindsTask).Select(ToResource).OrderBy(x => x.Name, StringComparer.Ordinal).ToList(),
 				Acls = (await aclsTask).Select(ToResource).OrderBy(x => x.Name, StringComparer.Ordinal).ToList(),
 				BackendSwitchingRules = (await rulesTask).Select(ToResource).ToList(),
@@ -937,6 +938,7 @@ public class HaproxyService : IHaproxyService
 	{
 		return !string.Equals(desired.Mode, current.Mode, StringComparison.Ordinal)
 		       || !string.Equals(desired.DefaultBackend, current.DefaultBackend, StringComparison.Ordinal)
+		       || !string.Equals(desired.LogFormat, current.LogFormat, StringComparison.Ordinal)
 		       || !string.Equals(desired.Extra, current.Extra, StringComparison.Ordinal);
 	}
 
@@ -1094,6 +1096,7 @@ public class HaproxyService : IHaproxyService
 			Name = frontend.Name,
 			Mode = ParseEnum<Generated.Frontend_baseMode>(frontend.Mode),
 			Default_backend = frontend.DefaultBackend,
+			Log_format = frontend.LogFormat,
 		};
 
 		return HaproxyExtras.Merge(generated, frontend.Extra, HaproxyFields.Frontend);

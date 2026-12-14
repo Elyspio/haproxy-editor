@@ -1,10 +1,12 @@
 import { useMemo } from "react";
 import { alpha, useTheme } from "@mui/material/styles";
-import { Box, Chip, LinearProgress, List, ListItem, ListItemText, Paper, Stack, Typography } from "@mui/material";
+import { Box, Button, Chip, LinearProgress, List, ListItem, ListItemText, Paper, Stack, Typography } from "@mui/material";
+import { OpenInNew } from "@mui/icons-material";
 import { useConfigurationDraft } from "@/view/context/configuration-draft.context";
 import { useDashboardQuery } from "@/core/api/queries";
 import { createEmptyDashboardSnapshot } from "@modules/dashboard/dashboard.utils";
 import type { DashboardKpi, RuntimeBackendStatus } from "@modules/dashboard/dashboard.types";
+import { getTrafficOverviewUrl } from "@services/grafana.utils";
 
 function formatBytes(bytes: number): string {
 	if (bytes === 0) return "0 B";
@@ -81,7 +83,6 @@ function KpiCard({ title, value, subtitle, tone, trend }: Readonly<DashboardKpi>
 function useAggregatedStats(backends: RuntimeBackendStatus[]) {
 	return useMemo(() => {
 		let totalSessions = 0;
-		let totalSessionRate = 0;
 		let totalBytesIn = 0;
 		let totalBytesOut = 0;
 		let totalHealthy = 0;
@@ -91,7 +92,6 @@ function useAggregatedStats(backends: RuntimeBackendStatus[]) {
 
 		for (const b of backends) {
 			totalSessions += b.currentSessions;
-			totalSessionRate += b.sessionRate;
 			totalBytesIn += b.bytesIn;
 			totalBytesOut += b.bytesOut;
 			totalHealthy += b.healthyServers;
@@ -100,7 +100,7 @@ function useAggregatedStats(backends: RuntimeBackendStatus[]) {
 			totalServers += b.servers.length;
 		}
 
-		return { totalSessions, totalSessionRate, totalBytesIn, totalBytesOut, totalHealthy, totalDown, totalMaintenance, totalServers };
+		return { totalSessions, totalBytesIn, totalBytesOut, totalHealthy, totalDown, totalMaintenance, totalServers };
 	}, [backends]);
 }
 
@@ -136,7 +136,6 @@ function TrafficOverview({ backends }: Readonly<{ backends: RuntimeBackendStatus
 			<Stack spacing={2.5}>
 				<Stack direction="row" sx={{ flexWrap: "wrap", gap: 2.5 }}>
 					<MetricTile label="Active Sessions" value={stats.totalSessions} color={theme.palette.info.main} />
-					<MetricTile label="Session Rate" value={stats.totalSessionRate} unit="/s" color={theme.palette.primary.main} />
 				</Stack>
 				<Stack direction="row" sx={{ flexWrap: "wrap", gap: 2.5 }}>
 					<MetricTile label="Bytes In" value={formatBytes(stats.totalBytesIn)} color={theme.palette.success.main} />
@@ -198,80 +197,35 @@ function ServerHealth({ backends }: Readonly<{ backends: RuntimeBackendStatus[] 
 	);
 }
 
-function BackendBreakdown({ backends }: Readonly<{ backends: RuntimeBackendStatus[] }>) {
-	const theme = useTheme();
-
-	if (backends.length === 0) {
-		return null;
-	}
-
-	const sorted = [...backends].sort((a, b) => b.currentSessions - a.currentSessions);
-	const maxSessions = Math.max(...sorted.map((b) => b.currentSessions), 1);
+/** Request rates live in Grafana ("HAProxy — Traffic"), fed by the HAProxy Prometheus exporter. */
+function RouteTraffic() {
+	const trafficUrl = getTrafficOverviewUrl();
 
 	return (
-		<Paper sx={{ p: 2, flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-			<Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
-				<Typography variant="subtitle2" sx={{ opacity: 0.8 }}>
-					Backend Activity
+		<Paper sx={{ p: 2, flex: 1, display: "flex", flexDirection: "column", gap: 1.5 }}>
+			<Typography variant="subtitle2" sx={{ opacity: 0.8 }}>
+				Requests per route
+			</Typography>
+			<Typography variant="body2" sx={{ color: "text.secondary" }}>
+				Requests per second and per minute for each frontend → backend route, with connections per second for TCP routes, 5xx rate and response time.
+			</Typography>
+			{trafficUrl ? (
+				<Button
+					variant="outlined"
+					size="small"
+					endIcon={<OpenInNew fontSize="small" />}
+					href={trafficUrl}
+					target="_blank"
+					rel="noreferrer"
+					sx={{ alignSelf: "flex-start" }}
+				>
+					Open in Grafana
+				</Button>
+			) : (
+				<Typography variant="body2" sx={{ color: "text.secondary" }}>
+					Set endpoints.grafanaUrl in conf.js to link the Grafana dashboard.
 				</Typography>
-				<Typography variant="body2" sx={{ color: "text.secondary", fontSize: "0.7rem" }}>
-					{backends.length} backends
-				</Typography>
-			</Stack>
-			<Stack spacing={1} sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-				{sorted.map((backend) => {
-					const statusColor = backend.status === "up" ? theme.palette.success.main : backend.status === "down" ? theme.palette.error.main : theme.palette.warning.main;
-					const barWidth = maxSessions > 0 ? (backend.currentSessions / maxSessions) * 100 : 0;
-
-					return (
-						<Box key={backend.name}>
-							<Stack direction="row" spacing={1} sx={{ justifyContent: "space-between", alignItems: "center", mb: 0.25 }}>
-								<Stack direction="row" spacing={0.75} sx={{ alignItems: "center", minWidth: 0 }}>
-									<Box
-										sx={{
-											width: 7,
-											height: 7,
-											borderRadius: "50%",
-											backgroundColor: statusColor,
-											flexShrink: 0,
-											boxShadow: `0 0 6px ${alpha(statusColor, 0.5)}`,
-										}}
-									/>
-									<Typography variant="body2" noWrap sx={{ fontWeight: 600, fontSize: "0.8rem" }}>
-										{backend.name}
-									</Typography>
-								</Stack>
-								<Stack direction="row" spacing={1.5} sx={{ flexShrink: 0 }}>
-									<Typography variant="body2" sx={{ color: "text.secondary", fontSize: "0.7rem" }}>
-										{backend.sessionRate}/s
-									</Typography>
-									<Typography variant="body2" sx={{ fontSize: "0.7rem", fontWeight: 600, minWidth: 36, textAlign: "right" }}>
-										{backend.currentSessions}
-									</Typography>
-								</Stack>
-							</Stack>
-							<Box
-								sx={{
-									height: 3,
-									borderRadius: 1.5,
-									backgroundColor: alpha(theme.palette.text.secondary, 0.08),
-									overflow: "hidden",
-								}}
-							>
-								<Box
-									sx={{
-										height: "100%",
-										width: `${barWidth}%`,
-										borderRadius: 1.5,
-										backgroundColor: alpha(theme.palette.primary.main, 0.55),
-										transition: "width 0.4s ease",
-									}}
-								/>
-							</Box>
-						</Box>
-					);
-				})}
-			</Stack>
+			)}
 		</Paper>
 	);
 }
@@ -375,9 +329,9 @@ export function Summary() {
 				<ServerHealth backends={backends} />
 			</Box>
 
-			{/* Backend Breakdown + Alerts */}
+			{/* Route traffic + Alerts */}
 			<Box sx={{ display: "flex", gap: 2, flex: 1, minHeight: 200, flexWrap: "wrap", "& > *": { minWidth: 280 } }}>
-				<BackendBreakdown backends={backends} />
+				<RouteTraffic />
 				<ActiveAlerts />
 			</Box>
 		</Stack>

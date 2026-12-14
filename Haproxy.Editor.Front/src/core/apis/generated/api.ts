@@ -165,7 +165,9 @@ export interface HaproxyBackendResource {
 	mode?: string | null;
 	balance?: string | null;
 	advCheck?: string | null;
+	defaultServer?: HaproxyDefaultServerResource;
 	servers: Array<HaproxyServerResource>;
+	extra?: string | null;
 }
 export interface HaproxyBackendSwitchingRuleResource {
 	backendName: string;
@@ -176,6 +178,12 @@ export interface HaproxyBindResource {
 	name: string;
 	address?: string | null;
 	port?: number | null;
+	extra?: string | null;
+}
+export interface HaproxyDefaultServerResource {
+	ssl?: string | null;
+	verify?: string | null;
+	extra?: string | null;
 }
 export interface HaproxyDefaultsResource {
 	name: string;
@@ -185,9 +193,11 @@ export interface HaproxyFrontendResource {
 	name: string;
 	mode?: string | null;
 	defaultBackend?: string | null;
+	logFormat?: string | null;
 	binds: Array<HaproxyBindResource>;
 	acls: Array<HaproxyAclResource>;
 	backendSwitchingRules: Array<HaproxyBackendSwitchingRuleResource>;
+	extra?: string | null;
 }
 export interface HaproxyGlobalResource {
 	daemon: boolean;
@@ -200,11 +210,28 @@ export interface HaproxyResourceSnapshot {
 	backends: Array<HaproxyBackendResource>;
 	summary: HaproxySummary;
 }
+export interface HaproxySchema {
+	sections: Array<HaproxySchemaSection>;
+}
+export interface HaproxySchemaField {
+	name: string;
+	type: string;
+	enumValues: Array<string>;
+	writable: boolean;
+	reason?: string | null;
+}
+export interface HaproxySchemaSection {
+	name: string;
+	fields: Array<HaproxySchemaField>;
+}
 export interface HaproxyServerResource {
 	name: string;
 	address?: string | null;
 	port?: number | null;
 	check?: string | null;
+	ssl?: string | null;
+	verify?: string | null;
+	extra?: string | null;
 }
 export interface HaproxySummary {
 	frontendCount: number;
@@ -433,6 +460,39 @@ export const V1ApiAxiosParamCreator = function (configuration?: Configuration) {
 			// verify required parameter 'id' is not null or undefined
 			assertParamExists("getExposure", "id", id);
 			const localVarPath = `/exposures/{id}`.replace("{id}", encodeURIComponent(String(id)));
+			// use dummy base URL string because the URL constructor only accepts absolute URLs.
+			const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+			let baseOptions;
+			if (configuration) {
+				baseOptions = configuration.baseOptions;
+			}
+
+			const localVarRequestOptions = { method: "GET", ...baseOptions, ...options };
+			const localVarHeaderParameter = {} as any;
+			const localVarQueryParameter = {} as any;
+
+			// authentication Bearer required
+			// http bearer authentication required
+			await setBearerAuthToObject(localVarHeaderParameter, configuration);
+
+			localVarHeaderParameter["Accept"] = "text/plain,application/json,text/json";
+
+			setSearchParams(localVarUrlObj, localVarQueryParameter);
+			let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+			localVarRequestOptions.headers = { ...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers };
+
+			return {
+				url: toPathString(localVarUrlObj),
+				options: localVarRequestOptions,
+			};
+		},
+		/**
+		 *
+		 * @param {*} [options] Override http request option.
+		 * @throws {RequiredError}
+		 */
+		getSchema: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+			const localVarPath = `/schema`;
 			// use dummy base URL string because the URL constructor only accepts absolute URLs.
 			const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
 			let baseOptions;
@@ -750,6 +810,17 @@ export const V1ApiFp = function (configuration?: Configuration) {
 		 * @param {*} [options] Override http request option.
 		 * @throws {RequiredError}
 		 */
+		async getSchema(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<HaproxySchema>> {
+			const localVarAxiosArgs = await localVarAxiosParamCreator.getSchema(options);
+			const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+			const localVarOperationServerBasePath = operationServerMap["V1Api.getSchema"]?.[localVarOperationServerIndex]?.url;
+			return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+		},
+		/**
+		 *
+		 * @param {*} [options] Override http request option.
+		 * @throws {RequiredError}
+		 */
 		async healthGet(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
 			const localVarAxiosArgs = await localVarAxiosParamCreator.healthGet(options);
 			const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
@@ -890,6 +961,14 @@ export const V1ApiFactory = function (configuration?: Configuration, basePath?: 
 		 * @param {*} [options] Override http request option.
 		 * @throws {RequiredError}
 		 */
+		getSchema(options?: RawAxiosRequestConfig): AxiosPromise<HaproxySchema> {
+			return localVarFp.getSchema(options).then((request) => request(axios, basePath));
+		},
+		/**
+		 *
+		 * @param {*} [options] Override http request option.
+		 * @throws {RequiredError}
+		 */
 		healthGet(options?: RawAxiosRequestConfig): AxiosPromise<void> {
 			return localVarFp.healthGet(options).then((request) => request(axios, basePath));
 		},
@@ -988,6 +1067,13 @@ export interface V1ApiInterface {
 	 * @throws {RequiredError}
 	 */
 	getExposure(id: string, options?: RawAxiosRequestConfig): AxiosPromise<ExposureResource>;
+
+	/**
+	 *
+	 * @param {*} [options] Override http request option.
+	 * @throws {RequiredError}
+	 */
+	getSchema(options?: RawAxiosRequestConfig): AxiosPromise<HaproxySchema>;
 
 	/**
 	 *
@@ -1106,6 +1192,17 @@ export class V1Api extends BaseAPI implements V1ApiInterface {
 	public getExposure(id: string, options?: RawAxiosRequestConfig) {
 		return V1ApiFp(this.configuration)
 			.getExposure(id, options)
+			.then((request) => request(this.axios, this.basePath));
+	}
+
+	/**
+	 *
+	 * @param {*} [options] Override http request option.
+	 * @throws {RequiredError}
+	 */
+	public getSchema(options?: RawAxiosRequestConfig) {
+		return V1ApiFp(this.configuration)
+			.getSchema(options)
 			.then((request) => request(this.axios, this.basePath));
 	}
 
