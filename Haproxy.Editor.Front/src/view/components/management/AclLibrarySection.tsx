@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Add, DeleteOutlined, Inventory2Outlined } from "@mui/icons-material";
 import { Box, Button, Chip, Divider, List, ListItemButton, ListItemText, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
@@ -5,6 +6,7 @@ import type { HaproxyResourceSnapshot } from "@modules/config/config.types";
 import type { DashboardSelection } from "@modules/dashboard/dashboard.types";
 import { ACL_PRESET_OPTIONS, type AclCatalogEntry, type AclPresetId, buildAclFromPresetState, replaceAclReferences, resolveAclPresetState } from "./acl.utils";
 import { Panel, SectionHeader } from "./ManagementWorkspace.shared";
+import { SourceAddressField } from "./SourceAddressDialog";
 
 type AclLibrarySectionProps = {
 	snapshot: HaproxyResourceSnapshot;
@@ -274,12 +276,20 @@ export function AclLibrarySection({
 								/>
 							) : null}
 							{selectedAclPreset?.preset === "source" ? (
-								<PresetField
-									selectedAclEntry={selectedAclEntry}
-									selectedAclPreset={selectedAclPreset}
-									updateSnapshot={updateSnapshot}
-									label="Source IP / CIDR"
-									field="primary"
+								<SourceAddressField
+									aclName={selectedAclEntry.acl.name}
+									value={selectedAclPreset.primary}
+									onChange={(nextValue) =>
+										updateSnapshot((draft) => {
+											const frontend = draft.frontends.find((item) => item.name === selectedAclEntry.frontendName);
+											const matchingAcls = frontend?.acls.filter((item) => item.name === selectedAclEntry.acl.name) ?? [];
+											const nextAcl = buildAclFromPresetState({ ...selectedAclPreset, primary: nextValue ?? "" });
+											matchingAcls.forEach((acl) => {
+												acl.criterion = nextAcl.criterion;
+												acl.value = nextAcl.value;
+											});
+										})
+									}
 								/>
 							) : null}
 							{selectedAclPreset?.preset === "method" ? (
@@ -387,23 +397,36 @@ type PresetFieldProps = {
 };
 
 function PresetField({ selectedAclEntry, selectedAclPreset, updateSnapshot, label, field, fullWidth }: Readonly<PresetFieldProps>) {
+	// The stored value is trimmed, so typing straight into it would swallow every trailing space
+	// (and with it the separator between two values). Keep what the user typed locally instead.
+	const storedValue = selectedAclPreset[field];
+	const [typed, setTyped] = useState(storedValue);
+	const [syncedValue, setSyncedValue] = useState(storedValue);
+	if (storedValue !== syncedValue) {
+		setSyncedValue(storedValue);
+		setTyped(storedValue);
+	}
+
 	return (
 		<TextField
 			size="small"
 			label={label}
 			fullWidth={fullWidth}
-			value={selectedAclPreset[field]}
-			onChange={(event) =>
+			value={typed}
+			onChange={(event) => {
+				const nextTyped = event.target.value;
+				const nextAcl = buildAclFromPresetState({ ...selectedAclPreset, [field]: nextTyped });
+				setTyped(nextTyped);
+				setSyncedValue(resolveAclPresetState(nextAcl)[field]);
 				updateSnapshot((draft) => {
 					const frontend = draft.frontends.find((item) => item.name === selectedAclEntry.frontendName);
 					const matchingAcls = frontend?.acls.filter((item) => item.name === selectedAclEntry.acl.name) ?? [];
-					const nextAcl = buildAclFromPresetState({ ...selectedAclPreset, [field]: event.target.value });
 					matchingAcls.forEach((acl) => {
 						acl.criterion = nextAcl.criterion;
 						acl.value = nextAcl.value;
 					});
-				})
-			}
+				});
+			}}
 		/>
 	);
 }

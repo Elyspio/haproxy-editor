@@ -55,7 +55,7 @@ describe("dashboard query caching", () => {
 		render(<DashboardConsumer />, { wrapper });
 		await screen.findByText("ready");
 
-		await queryClient.invalidateQueries({ queryKey: qk.dashboard });
+		await queryClient.invalidateQueries({ queryKey: qk.dashboard(null) });
 		await waitFor(() => expect(getDashboardSnapshot).toHaveBeenCalledTimes(2));
 	});
 });

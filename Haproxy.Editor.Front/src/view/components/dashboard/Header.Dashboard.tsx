@@ -10,6 +10,7 @@ import { useThemeMode } from "@/view/context/theme-mode.context";
 import { useWorkspaceNavigation } from "@/view/context/workspace-navigation.context";
 import { getAudienceOverviewUrl, getTrafficOverviewUrl } from "@services/grafana.utils";
 import { useDashboardQuery } from "@/core/api/queries";
+import { ClusterSelector } from "@components/dashboard/ClusterSelector";
 
 /** Content and navigation controls rendered by the dashboard header. */
 export interface DashboardHeaderProps {
@@ -67,6 +68,7 @@ export function DashboardHeader({ logo, menuOpen, onToggleMenu }: DashboardHeade
 							{logo}
 						</Stack>
 					</Link>
+					<ClusterSelector />
 				</Stack>
 
 				<Box sx={{ position: "relative", flex: 1, maxWidth: 620 }}>

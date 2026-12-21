@@ -1,7 +1,9 @@
 using System.Net.Http;
 using System.Collections.Concurrent;
+using Haproxy.Editor.Abstractions.Configurations;
 using Haproxy.Editor.Abstractions.Data;
 using Haproxy.Editor.Abstractions.Exceptions;
+using Haproxy.Editor.Abstractions.Interfaces.Services;
 using Haproxy.Editor.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -1026,8 +1028,19 @@ public class HaproxyServiceTests : IDisposable
 		var provider = services.BuildServiceProvider();
 		_serviceProviders.Add(provider);
 		var cache = provider.GetRequiredService<IFusionCache>();
+		var cluster = new ClusterConfig
+		{
+			Id = "spu",
+			Name = "Internal",
+			Instances = [new HaproxyInstanceConfig { Name = "ely-proxy-01", Role = HaproxyInstanceRole.Primary, BaseUrl = "http://primary/v3" }]
+		};
+		var clusters = Substitute.For<IClusterContext>();
+		clusters.Current.Returns(cluster);
+		var clients = Substitute.For<Generated.IHaproxyClientProvider>();
+		clients.Primary(cluster).Returns(client);
 		return new HaproxyService(
-			client,
+			clients,
+			clusters,
 			new SchemaService(NullLogger<SchemaService>.Instance),
 			cache,
 			NullLogger<HaproxyService>.Instance);

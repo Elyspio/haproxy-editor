@@ -11,6 +11,7 @@ public sealed class ExposureService(
 	IHaproxyService haproxyService,
 	IExposureRepository repository,
 	IExposureMutationLock mutationLock,
+	IClusterContext clusters,
 	ILogger<ExposureService> logger) : IExposureService
 {
 	public async Task<ExposureResource> Create(string ownerClientId, string? subjectId, ExposureUpsertRequest request, CancellationToken cancellationToken = default)
@@ -22,7 +23,7 @@ public sealed class ExposureService(
 		var operationToken = operationCancellation.Token;
 		var snapshot = await haproxyService.GetConfig(operationToken);
 		var id = Guid.NewGuid();
-		var managed = BuildManaged(id, ownerClientId, subjectId, request, DateTimeOffset.UtcNow);
+		var managed = BuildManaged(id, ownerClientId, subjectId, request, DateTimeOffset.UtcNow, clusters.Current.Id);
 		EnsureNoDuplicateRule(snapshot, managed);
 		Apply(snapshot, managed, replacementPosition: null);
 		operationToken.ThrowIfCancellationRequested();
@@ -46,7 +47,8 @@ public sealed class ExposureService(
 	public async Task<IReadOnlyCollection<ExposureResource>> List(CancellationToken cancellationToken = default)
 	{
 		using var trace = logger.Trace();
-		return (await repository.ListAll(cancellationToken)).Select(ToResource).ToArray();
+		var current = clusters.Current.Id;
+		return (await repository.ListAll(cancellationToken)).Where(e => ClusterOf(e) == current).Select(ToResource).ToArray();
 	}
 
 	public async Task<ExposureResource?> Get(Guid id, CancellationToken cancellationToken = default)
@@ -82,9 +84,11 @@ public sealed class ExposureService(
 		var operationToken = operationCancellation.Token;
 		var current = await repository.Get(ownerClientId, id, operationToken);
 		if (current is null) return null;
+		// An exposure lives on the cluster it was created on, whatever the caller selected.
+		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
 		EnsureNotDrifted(snapshot, current);
-		var next = BuildManaged(id, ownerClientId, subjectId, request, current.CreatedAt);
+		var next = BuildManaged(id, ownerClientId, subjectId, request, current.CreatedAt, ClusterOf(current));
 		var previousPosition = FindRulePosition(snapshot.Frontends.Single(x => x.Name == current.FrontendName), current);
 		Remove(snapshot, current);
 		EnsureNoDuplicateRule(snapshot, next);
@@ -117,6 +121,7 @@ public sealed class ExposureService(
 		var operationToken = operationCancellation.Token;
 		var current = await repository.Get(ownerClientId, id, operationToken);
 		if (current is null) return false;
+		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
 		EnsureNotDrifted(snapshot, current);
 		var previousPosition = FindRulePosition(snapshot.Frontends.Single(x => x.Name == current.FrontendName), current);
@@ -139,7 +144,12 @@ public sealed class ExposureService(
 		return true;
 	}
 
-	private static ManagedExposure BuildManaged(Guid id, string owner, string? subject, ExposureUpsertRequest request, DateTimeOffset createdAt)
+	/// <summary>
+	///     Exposures stored before clusters existed carry no cluster: they belong to the default one.
+	/// </summary>
+	private string ClusterOf(ExposureResource exposure) => exposure.ClusterId ?? clusters.Default.Id;
+
+	private static ManagedExposure BuildManaged(Guid id, string owner, string? subject, ExposureUpsertRequest request, DateTimeOffset createdAt, string clusterId)
 	{
 		ValidateRequest(request);
 		var aclName = request.Matcher is null ? null : $"api_exposure_{id:N}";
@@ -148,7 +158,7 @@ public sealed class ExposureService(
 		var separator = request.Operator == ExposureOperator.And ? " " : " || ";
 		return new ManagedExposure
 		{
-			Id = id, OwnerClientId = owner, SubjectId = subject, FrontendName = request.FrontendName.Trim(), BackendName = request.BackendName.Trim(),
+			Id = id, ClusterId = clusterId, OwnerClientId = owner, SubjectId = subject, FrontendName = request.FrontendName.Trim(), BackendName = request.BackendName.Trim(),
 			Matcher = request.Matcher, AclReferences = aclReferences,
 			Operator = request.Operator, Condition = request.Condition, ManagedAclName = aclName,
 			RuleCondition = names.Length == 1 ? names[0] : $"({string.Join(separator, names)})",
@@ -236,9 +246,9 @@ public sealed class ExposureService(
 			: matcher.Value.Trim()
 	};
 
-	private static ExposureResource ToResource(ManagedExposure value) => new()
+	private ExposureResource ToResource(ManagedExposure value) => new()
 	{
-		Id = value.Id, FrontendName = value.FrontendName, BackendName = value.BackendName, Matcher = value.Matcher, AclReferences = value.AclReferences, Operator = value.Operator,
+		Id = value.Id, ClusterId = ClusterOf(value), FrontendName = value.FrontendName, BackendName = value.BackendName, Matcher = value.Matcher, AclReferences = value.AclReferences, Operator = value.Operator,
 		Condition = value.Condition, CreatedAt = value.CreatedAt, UpdatedAt = value.UpdatedAt
 	};
 }

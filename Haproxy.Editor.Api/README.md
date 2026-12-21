@@ -83,9 +83,42 @@ Key runtime configuration lives in:
 
 Important sections include:
 
-- `App:DataPlaneApi`
+- `App:Clusters` (or the legacy single-instance `App:DataPlaneApi`)
 - `Oidc`
 - `OpenTelemetry`
+
+`App:Clusters` declares each HAProxy pair. The first one is the default. Exactly one instance per cluster is `Primary`: the editor writes there only, so point it at the node itself, never at the VIP, or a failover would send writes to the replica. Replicas are read-only and need their own Data Plane API to report sync state. `VipUrl` (optional) is the Data Plane API reached through the VIP; it tells which node holds it.
+
+```json
+"App": {
+	"Clusters": [
+		{
+			"Id": "spu",
+			"Name": "Internal",
+			"Username": "admin",
+			"Password": "<secret>",
+			"VipUrl": "https://proxy.elylan:5555/v3",
+			"Instances": [
+				{ "Name": "ely-proxy-01", "Role": "Primary", "BaseUrl": "https://ely-proxy-01.elylan:5555/v3" },
+				{ "Name": "ely-proxy-02", "Role": "Replica", "BaseUrl": "https://ely-proxy-02.elylan:5555/v3" }
+			]
+		},
+		{
+			"Id": "pub",
+			"Name": "Public edge",
+			"Username": "admin",
+			"Password": "<secret>",
+			"VipUrl": "https://10.0.30.10:5555/v3",
+			"Instances": [
+				{ "Name": "ely-edge-01", "Role": "Primary", "BaseUrl": "https://ely-edge-01.elylan:5555/v3" },
+				{ "Name": "ely-edge-02", "Role": "Replica", "BaseUrl": "https://ely-edge-02.elylan:5555/v3" }
+			]
+		}
+	]
+}
+```
+
+Instance names should match the hostnames the Data Plane API reports, so the VIP holder is recognized. Adding a cluster or an instance needs an API restart. Exposures created before clusters existed belong to the first cluster.
 
 Use environment-specific overrides for real deployments rather than relying only on committed defaults.
 

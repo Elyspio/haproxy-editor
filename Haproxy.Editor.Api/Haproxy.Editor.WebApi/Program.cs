@@ -160,6 +160,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<ClusterSelectionMiddleware>();
 
 
 app.UseHttpsRedirection();

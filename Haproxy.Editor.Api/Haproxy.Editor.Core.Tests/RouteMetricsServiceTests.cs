@@ -2,6 +2,7 @@ using Haproxy.Editor.Abstractions.Data;
 using Haproxy.Editor.Abstractions.Interfaces.Services;
 using Haproxy.Editor.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
 using Xunit;
@@ -76,7 +77,7 @@ public class RouteMetricsServiceTests
 		var haproxy = Substitute.For<IHaproxyService>();
 		haproxy.GetConfig(Arg.Any<CancellationToken>()).Returns(new HaproxyResourceSnapshot { Backends = [new HaproxyBackendResource { Name = "kube" }] });
 		await using var provider = new ServiceCollection().AddFusionCache().Services.BuildServiceProvider();
-		var service = new RouteMetricsService(haproxy, provider.GetRequiredService<IFusionCache>());
+		var service = new RouteMetricsService(haproxy, TestClusters.Context(TestClusters.Spu), TestClusters.Options(TestClusters.Spu), provider.GetRequiredService<IFusionCache>(), NullLogger<RouteMetricsService>.Instance);
 
 		var first = await service.GetPrometheusExposition(TestContext.Current.CancellationToken);
 		var second = await service.GetPrometheusExposition(TestContext.Current.CancellationToken);
