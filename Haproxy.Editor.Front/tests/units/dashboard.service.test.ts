@@ -19,12 +19,23 @@ describe("DashboardService", () => {
 		const get = vi.fn().mockResolvedValue({ data: snapshot });
 		const service = new DashboardService({ baseUrl: "/api", axios: { get } } as unknown as Api);
 
-		await service.getDashboardSnapshot();
-		await service.getDashboardSnapshot(true);
+		await service.getDashboardSnapshot(null);
+		await service.getDashboardSnapshot(null, true);
 
-		expect(get).toHaveBeenNthCalledWith(1, "/api/dashboard", undefined);
+		expect(get).toHaveBeenNthCalledWith(1, "/api/dashboard", {});
 		expect(get).toHaveBeenNthCalledWith(2, "/api/dashboard", {
 			headers: { "Cache-Control": "no-cache" },
+		});
+	});
+
+	it("names the selected cluster next to the cache bypass", async () => {
+		const get = vi.fn().mockResolvedValue({ data: snapshot });
+		const service = new DashboardService({ baseUrl: "/api", axios: { get } } as unknown as Api);
+
+		await service.getDashboardSnapshot("pub", true);
+
+		expect(get).toHaveBeenCalledWith("/api/dashboard", {
+			headers: { "Cache-Control": "no-cache", "X-Haproxy-Cluster": "pub" },
 		});
 	});
 });

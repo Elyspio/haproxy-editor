@@ -79,6 +79,14 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
 
 - `HaproxyService` is the main backend orchestrator. It translates HAProxy Data Plane resources into shared snapshot models and uses transaction-based writes for save/validate flows.
 
+- Several HAProxy clusters (`App:Clusters`, see `CONTEXT.md`) are managed by one API.
+  - every request targets one cluster through `IClusterContext`, an `AsyncLocal` selected by the `X-Haproxy-Cluster` header (`ClusterSelectionMiddleware`), the MCP tools' `cluster` argument, or the stored `ClusterId` of an exposure; no selection means the first declared cluster
+  - writes go only to the cluster's single `Primary` instance through `IHaproxyClientProvider.Primary`; replicas are read-only and only probed by `ClusterService` (Data Plane `info` plus a SHA-256 of the raw configuration, ignoring the `_version`/`_md5hash` header) and the optional `VipUrl` names the VIP holder
+  - caches keyed per cluster must include `IClusterContext.Current.Id`
+  - the legacy `App:DataPlaneApi` block still works and becomes the single cluster `default`
+  - named HTTP clients are registered per declared instance at startup, so adding a cluster or an instance needs an API restart
+  - the frontend keeps the selection in `src\view\context\cluster.context.tsx` (localStorage plus a `?cluster=` link) and sends the header through `clusterRequest`; query keys carry the cluster, and the configuration draft remounts when it changes
+
 - `Haproxy.Editor.Front` is a React + TanStack Query + Inversify app. There is no Redux.
   - React Router is assembled in `src\view\App.tsx`
   - server state goes through TanStack Query hooks in `src\core\api\queries.ts` and `mutations.ts`

@@ -13,42 +13,59 @@ public class HaproxyAdapterModule : IModule
 	/// <inheritdoc />
 	public void Load(IServiceCollection services, IConfiguration configuration)
 	{
-		services.AddHttpClient("HaproxyDataPlane", (serviceProvider, client) =>
+		// One named client per instance, plus one per VIP endpoint: base address, credentials and TLS policy differ
+		// per node, and IHttpClientFactory keys handler pools by name. Only the set of names is read here; every
+		// setting is read from the options when a client is built, so later configuration sources still apply.
+		// Adding a cluster or an instance therefore needs a restart.
+		var clusters = configuration.GetSection(AppConfig.Section).Get<AppConfig>()?.ResolveClusters() ?? [];
+		foreach (var cluster in clusters)
+		{
+			foreach (var instance in cluster.Instances)
 			{
-				var options = serviceProvider.GetRequiredService<IOptionsMonitor<AppConfig>>().CurrentValue.DataPlaneApi;
+				var instanceName = instance.Name;
+				AddDataPlaneClient(services, HaproxyClientProvider.ClientName(cluster.Id, instanceName), cluster.Id,
+					c => c.Instances.First(i => i.Name == instanceName).BaseUrl);
+			}
 
-				client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
-				client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+			if (!string.IsNullOrWhiteSpace(cluster.VipUrl))
+			{
+				AddDataPlaneClient(services, HaproxyClientProvider.VipClientName(cluster.Id), cluster.Id, c => c.VipUrl!);
+			}
+		}
 
-				if (!string.IsNullOrWhiteSpace(options.Token))
+		services.AddSingleton<IHaproxyClientProvider, HaproxyClientProvider>();
+	}
+
+	private static void AddDataPlaneClient(IServiceCollection services, string name, string clusterId, Func<ClusterConfig, string> baseUrl)
+	{
+		services.AddHttpClient(name, (serviceProvider, client) =>
+			{
+				var cluster = Cluster(serviceProvider, clusterId);
+
+				client.BaseAddress = new Uri(baseUrl(cluster).TrimEnd('/') + "/");
+				client.Timeout = TimeSpan.FromSeconds(cluster.TimeoutSeconds);
+
+				if (!string.IsNullOrWhiteSpace(cluster.Token))
 				{
-					client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
+					client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cluster.Token);
 				}
-				else if (!string.IsNullOrWhiteSpace(options.Username))
+				else if (!string.IsNullOrWhiteSpace(cluster.Username))
 				{
-					var raw = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.Username}:{options.Password ?? string.Empty}"));
+					var raw = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{cluster.Username}:{cluster.Password ?? string.Empty}"));
 					client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", raw);
 				}
 			})
-			.ConfigurePrimaryHttpMessageHandler(serviceProvider =>
+			.ConfigurePrimaryHttpMessageHandler(serviceProvider => new HttpClientHandler
 			{
-				var appConfig = serviceProvider.GetRequiredService<IOptionsMonitor<AppConfig>>().CurrentValue;
-
-				return new HttpClientHandler
-				{
-					ServerCertificateCustomValidationCallback = appConfig.DataPlaneApi.IgnoreTlsErrors
-						? (_, _, _, _) => true
-						: null
-				};
+				ServerCertificateCustomValidationCallback = Cluster(serviceProvider, clusterId).IgnoreTlsErrors
+					? (_, _, _, _) => true
+					: null
 			});
+	}
 
-		services.AddTransient<HaproxyClient>(serviceProvider =>
-		{
-			var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
-			return new HaproxyClient(httpClientFactory.CreateClient("HaproxyDataPlane"))
-			{
-				ReadResponseAsString = true,
-			};
-		});
+	private static ClusterConfig Cluster(IServiceProvider serviceProvider, string clusterId)
+	{
+		return serviceProvider.GetRequiredService<IOptionsMonitor<AppConfig>>().CurrentValue.ResolveClusters()
+			.First(c => c.Id == clusterId);
 	}
 }

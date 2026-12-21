@@ -23,3 +23,19 @@ Operational telemetry for backends and servers. Refreshing runtime status does n
 ## Server
 
 One concrete traffic destination owned by a backend.
+
+## Cluster
+
+One highly available HAProxy pair behind a VIP, such as `spu` (internal) or `pub` (public edge). The editor manages one cluster at a time; exposures belong to the cluster they were created on.
+
+## Primary
+
+The cluster member the editor writes to, through its own Data Plane API (never through the VIP). It is the source of truth for the cluster's configuration.
+
+## Replica
+
+A cluster member the editor only reads. An external sync process copies the primary's configuration onto it; the editor reports whether that copy matches.
+
+## VIP holder
+
+The cluster member currently answering on the cluster's virtual IP, so the one receiving traffic.

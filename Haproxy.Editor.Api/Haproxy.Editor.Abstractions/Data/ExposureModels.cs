@@ -46,6 +46,11 @@ public record ExposureUpsertRequest
 public record ExposureResource : ExposureUpsertRequest
 {
 	public required Guid Id { get; init; }
+
+	/// <summary>
+	///     The HAProxy cluster the exposure is written to. Null only on documents stored before clusters existed.
+	/// </summary>
+	public string? ClusterId { get; init; }
 	public required DateTimeOffset CreatedAt { get; init; }
 	public required DateTimeOffset UpdatedAt { get; init; }
 }

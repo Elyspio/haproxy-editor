@@ -224,7 +224,8 @@ public class ExposureServiceTests
 	private static ExposureService CreateService(
 		IHaproxyService? haproxy = null,
 		IExposureRepository? repository = null,
-		IExposureMutationLock? mutationLock = null)
+		IExposureMutationLock? mutationLock = null,
+		IClusterContext? clusters = null)
 	{
 		if (mutationLock is null)
 		{
@@ -233,7 +234,7 @@ public class ExposureServiceTests
 			lease.LeaseLost.Returns(CancellationToken.None);
 			mutationLock.Acquire(Arg.Any<CancellationToken>()).Returns(lease);
 		}
-		return new ExposureService(haproxy ?? Substitute.For<IHaproxyService>(), repository ?? Substitute.For<IExposureRepository>(), mutationLock, NullLogger<ExposureService>.Instance);
+		return new ExposureService(haproxy ?? Substitute.For<IHaproxyService>(), repository ?? Substitute.For<IExposureRepository>(), mutationLock, clusters ?? TestClusters.Context(), NullLogger<ExposureService>.Instance);
 	}
 
 	private static ManagedExposure Managed(string owner, string frontend, string backend) => new()

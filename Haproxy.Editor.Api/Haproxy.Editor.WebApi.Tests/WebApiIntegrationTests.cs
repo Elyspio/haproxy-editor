@@ -114,6 +114,30 @@ public class WebApiIntegrationTests : IAsyncLifetime
 	}
 
 	[Fact]
+	public async Task Clusters_are_listed_without_endpoints_and_an_unknown_cluster_header_is_rejected()
+	{
+		var cancellationToken = TestContext.Current.CancellationToken;
+
+		await using var factory = new TestWebApplicationFactory(1);
+		using var client = factory.CreateClient();
+		client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("TestScheme");
+
+		var list = await client.GetAsync("/clusters", cancellationToken);
+		list.StatusCode.ShouldBe(HttpStatusCode.OK);
+		var body = await list.Content.ReadAsStringAsync(cancellationToken);
+		body.ShouldContain("\"id\":\"default\"", Case.Sensitive);
+		body.ShouldNotContain("localhost", Case.Sensitive);
+
+		using var request = new HttpRequestMessage(HttpMethod.Get, "/schema");
+		request.Headers.Add("X-Haproxy-Cluster", "nope");
+		var rejected = await client.SendAsync(request, cancellationToken);
+		rejected.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+		(await rejected.Content.ReadAsStringAsync(cancellationToken)).ShouldContain("nope", Case.Sensitive);
+
+		(await client.GetAsync("/clusters/nope/status", cancellationToken)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+	}
+
+	[Fact]
 	public async Task Schema_endpoint_advertises_advanced_fields_and_marks_the_dangerous_ones_read_only()
 	{
 		var cancellationToken = TestContext.Current.CancellationToken;

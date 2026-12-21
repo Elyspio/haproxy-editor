@@ -18,28 +18,38 @@ public class HaproxyService : IHaproxyService
 	///     update would delete its servers, and a frontend update its binds, before the reconciliation below ever runs.
 	/// </summary>
 	private const bool FullSection = false;
-	private const string DashboardCacheKey = "haproxy:dashboard:v1";
+	private const string DashboardCacheKeyPrefix = "haproxy:dashboard:v2:";
 	private const int MaximumConcurrentReads = 8;
 
 	private readonly IFusionCache _cache;
 	private readonly ILogger<HaproxyService> _logger;
-	private readonly Generated.HaproxyClient _client;
+	private readonly Generated.IHaproxyClientProvider _clients;
+	private readonly IClusterContext _clusters;
 	private readonly SemaphoreSlim _dashboardCacheGate = new(1, 1);
 	private readonly SemaphoreSlim _readLimiter = new(MaximumConcurrentReads, MaximumConcurrentReads);
 
 	private readonly ISchemaService _schema;
 
 	public HaproxyService(
-		Generated.HaproxyClient client,
+		Generated.IHaproxyClientProvider clients,
+		IClusterContext clusters,
 		ISchemaService schema,
 		IFusionCache cache,
 		ILogger<HaproxyService> logger)
 	{
 		_logger = logger;
-		_client = client;
+		_clients = clients;
+		_clusters = clusters;
 		_schema = schema;
 		_cache = cache;
 	}
+
+	/// <summary>
+	///     The selected cluster's primary, resolved per call: this singleton serves every cluster.
+	/// </summary>
+	private Generated.HaproxyClient _client => _clients.Primary(_clusters.Current);
+
+	private string DashboardCacheKey => DashboardCacheKeyPrefix + _clusters.Current.Id;
 
 	public async Task<HaproxyResourceSnapshot> GetConfig(CancellationToken cancellationToken = default)
 	{

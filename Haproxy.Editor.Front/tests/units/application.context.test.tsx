@@ -25,6 +25,7 @@ vi.mock("@/view/context/auth.context", () => ({
 }));
 
 vi.mock("@/core/api/queries", () => ({
+	useClustersQuery: () => ({ data: [{ id: "default", name: "HAProxy", isDefault: true, instances: [] }] }),
 	useConfigQuery: () => ({
 		data: loadedSnapshot,
 		isPending: false,

@@ -41,7 +41,7 @@ describe("configuration save mutation", () => {
 
 		expect(validateConfig).toHaveBeenCalledOnce();
 		expect(updateConfig).toHaveBeenCalledOnce();
-		expect(queryClient.getQueryData(qk.config)).toBe(snapshot);
-		expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: qk.dashboard });
+		expect(queryClient.getQueryData(qk.config(null))).toBe(snapshot);
+		expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: qk.dashboard(null) });
 	});
 });

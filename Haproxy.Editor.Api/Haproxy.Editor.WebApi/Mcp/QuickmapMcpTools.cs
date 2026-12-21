@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Haproxy.Editor.Abstractions.Data;
 using Haproxy.Editor.Abstractions.Exceptions;
 using Haproxy.Editor.Abstractions.Interfaces.Services;
+using System.ComponentModel;
 using ModelContextProtocol.Server;
 
 namespace Haproxy.Editor.Mcp;
@@ -10,21 +11,35 @@ namespace Haproxy.Editor.Mcp;
 [McpServerToolType]
 public sealed class QuickmapMcpTools(
 	IExposureService exposureService,
+	IClusterService clusterService,
+	IClusterContext clusters,
 	IHttpContextAccessor httpContextAccessor,
 	ILogger<QuickmapMcpTools> logger)
 {
-	[McpServerTool(Name = "haproxy-editor_discover", Title = "Discover HAProxy routing targets", ReadOnly = true)]
-	public async Task<QuickmapToolResult<ExposureDiscoveryResource>> Discover(CancellationToken cancellationToken = default)
+	[McpServerTool(Name = "haproxy-editor_clusters", Title = "List HAProxy clusters", ReadOnly = true)]
+	[Description("Lists the HAProxy clusters this editor manages. Pass a cluster id to discover, list and create; get, update and delete follow the mapping's own cluster.")]
+	public QuickmapToolResult<IReadOnlyList<ClusterSummary>> Clusters()
 	{
 		using var trace = logger.Trace();
-		return await Execute(exposureService.Discover, cancellationToken);
+		return Success(clusterService.List());
+	}
+
+	[McpServerTool(Name = "haproxy-editor_discover", Title = "Discover HAProxy routing targets", ReadOnly = true)]
+	public async Task<QuickmapToolResult<ExposureDiscoveryResource>> Discover(
+		[Description("Cluster id from haproxy-editor_clusters. Omit for the default cluster.")] string? cluster = null,
+		CancellationToken cancellationToken = default)
+	{
+		using var trace = logger.Trace($"{Log.F(cluster)}");
+		return await Execute(exposureService.Discover, cluster, cancellationToken);
 	}
 
 	[McpServerTool(Name = "haproxy-editor_list", Title = "List HAProxy mappings", ReadOnly = true)]
-	public async Task<QuickmapToolResult<IReadOnlyCollection<ExposureResource>>> List(CancellationToken cancellationToken = default)
+	public async Task<QuickmapToolResult<IReadOnlyCollection<ExposureResource>>> List(
+		[Description("Cluster id from haproxy-editor_clusters. Omit for the default cluster.")] string? cluster = null,
+		CancellationToken cancellationToken = default)
 	{
-		using var trace = logger.Trace();
-		return await Execute(exposureService.List, cancellationToken);
+		using var trace = logger.Trace($"{Log.F(cluster)}");
+		return await Execute(exposureService.List, cluster, cancellationToken);
 	}
 
 	[McpServerTool(Name = "haproxy-editor_get", Title = "Get an HAProxy mapping", ReadOnly = true)]
@@ -47,10 +62,13 @@ public sealed class QuickmapMcpTools(
 	}
 
 	[McpServerTool(Name = "haproxy-editor_create", Title = "Create an HAProxy mapping", Destructive = true)]
-	public async Task<QuickmapToolResult<ExposureResource>> Create(ExposureUpsertRequest request, CancellationToken cancellationToken = default)
+	public async Task<QuickmapToolResult<ExposureResource>> Create(
+		ExposureUpsertRequest request,
+		[Description("Cluster id from haproxy-editor_clusters. Omit for the default cluster.")] string? cluster = null,
+		CancellationToken cancellationToken = default)
 	{
-		using var trace = logger.Trace($"{Log.F(request.FrontendName)} {Log.F(request.BackendName)}");
-		return await Execute(token => exposureService.Create(GetOwner(), GetSubject(), request, token), cancellationToken);
+		using var trace = logger.Trace($"{Log.F(cluster)} {Log.F(request.FrontendName)} {Log.F(request.BackendName)}");
+		return await Execute(token => exposureService.Create(GetOwner(), GetSubject(), request, token), cluster, cancellationToken);
 	}
 
 	[McpServerTool(Name = "haproxy-editor_update", Title = "Update an HAProxy mapping", Destructive = true)]
@@ -92,10 +110,11 @@ public sealed class QuickmapMcpTools(
 		}
 	}
 
-	private static async Task<QuickmapToolResult<T>> Execute<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
+	private async Task<QuickmapToolResult<T>> Execute<T>(Func<CancellationToken, Task<T>> action, string? cluster, CancellationToken cancellationToken)
 	{
 		try
 		{
+			using var scope = string.IsNullOrWhiteSpace(cluster) ? null : clusters.Use(cluster.Trim());
 			return Success(await action(cancellationToken));
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
