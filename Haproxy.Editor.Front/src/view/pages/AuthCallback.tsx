@@ -16,19 +16,17 @@ export const AuthCallback = () => {
 	const [failed, setFailed] = useState(false);
 	const callbackCompletion = useRef<Promise<void> | null>(null);
 	useEffect(() => {
-		let active = true;
+		const abort = new AbortController();
 		callbackCompletion.current ??= Promise.resolve().then(completeSigninCallback);
 		void callbackCompletion.current
 			.then(() => {
-				if (active) void navigate(routes.dashboard.summary.path, { replace: true });
+				if (!abort.signal.aborted) void navigate(routes.dashboard.summary.path, { replace: true });
 			})
 			.catch(() => {
-				if (active) setFailed(true);
+				if (!abort.signal.aborted) setFailed(true);
 			});
 
-		return () => {
-			active = false;
-		};
+		return () => abort.abort();
 	}, [completeSigninCallback, navigate]);
 
 	return (
