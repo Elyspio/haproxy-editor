@@ -75,12 +75,57 @@ public sealed class MongoExposureMutationLockTests
 		await Should.ThrowAsync<ResourceConflictException>(() => mutationLock.Acquire());
 	}
 
-	private static MongoExposureMutationLock CreateLock(IMongoDatabase database)
+	[DockerFact]
+	public async Task Lease_of_an_instance_that_died_expires_and_is_taken_over()
+	{
+		await using var mongo = await MongoFixture.Start();
+		// What a power cut leaves behind: a live lease that nobody renews or releases.
+		await mongo.Database.GetCollection<BsonDocument>("exposureLocks").InsertOneAsync(new BsonDocument
+		{
+			{ "_id", "haproxy-config" }, { "owner", "dead-instance" }, { "expiresAt", DateTime.UtcNow.AddSeconds(2) },
+		}, cancellationToken: TestContext.Current.CancellationToken);
+		var mutationLock = CreateLock(mongo.Database);
+
+		await Should.ThrowAsync<ResourceConflictException>(() => mutationLock.Acquire());
+		await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+		await using var takenOver = await mutationLock.Acquire(TestContext.Current.CancellationToken);
+	}
+
+	[DockerFact]
+	public async Task Default_lease_frees_the_lock_within_a_minute_of_a_crash()
+	{
+		await using var mongo = await MongoFixture.Start();
+		var mutationLock = new MongoExposureMutationLock(mongo.Database, NullLogger<MongoExposureMutationLock>.Instance);
+		await using var lease = await mutationLock.Acquire(TestContext.Current.CancellationToken);
+
+		var stored = await mongo.Database.GetCollection<BsonDocument>("exposureLocks")
+			.Find(Builders<BsonDocument>.Filter.Eq("_id", "haproxy-config")).SingleAsync(TestContext.Current.CancellationToken);
+
+		(stored["expiresAt"].ToUniversalTime() - DateTime.UtcNow).ShouldBeLessThan(TimeSpan.FromSeconds(60));
+	}
+
+	[DockerFact]
+	public async Task An_instance_with_a_fast_clock_cannot_steal_a_live_lease()
+	{
+		await using var mongo = await MongoFixture.Start();
+		await using var lease = await CreateLock(mongo.Database).Acquire(TestContext.Current.CancellationToken);
+		var skewed = CreateLock(mongo.Database, new ShiftedClock(TimeSpan.FromMinutes(10)));
+
+		await Should.ThrowAsync<ResourceConflictException>(() => skewed.Acquire());
+	}
+
+	private sealed class ShiftedClock(TimeSpan shift) : TimeProvider
+	{
+		public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + shift;
+	}
+
+	private static MongoExposureMutationLock CreateLock(IMongoDatabase database, TimeProvider? timeProvider = null)
 	{
 		return new MongoExposureMutationLock(
 			database,
 			NullLogger<MongoExposureMutationLock>.Instance,
-			TimeProvider.System,
+			timeProvider ?? TimeProvider.System,
 			TimeSpan.FromMilliseconds(400),
 			TimeSpan.FromMilliseconds(50));
 	}
@@ -117,6 +162,8 @@ public sealed class MongoExposureMutationLockTests
 public sealed class DockerFactAttribute : FactAttribute
 {
 	private static readonly Lazy<bool> DockerAvailable = new(CheckDockerAvailability);
+
+	public static bool IsDockerAvailable => DockerAvailable.Value;
 
 	public DockerFactAttribute(
 		[CallerFilePath] string? sourceFilePath = null,

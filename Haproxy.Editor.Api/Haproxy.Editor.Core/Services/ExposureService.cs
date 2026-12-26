@@ -87,8 +87,15 @@ public sealed class ExposureService(
 		// An exposure lives on the cluster it was created on, whatever the caller selected.
 		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
-		EnsureNotDrifted(snapshot, current);
 		var next = BuildManaged(id, ownerClientId, subjectId, request, current.CreatedAt, ClusterOf(current));
+		if (IsDrifted(snapshot, current) && IsApplied(snapshot, next))
+		{
+			// The instance that served this request before died between its HAProxy commit and its MongoDB write.
+			await repository.Replace(next, operationToken);
+			return ToResource(next);
+		}
+
+		EnsureNotDrifted(snapshot, current);
 		var previousPosition = FindRulePosition(snapshot.Frontends.Single(x => x.Name == current.FrontendName), current);
 		Remove(snapshot, current);
 		EnsureNoDuplicateRule(snapshot, next);
@@ -123,6 +130,13 @@ public sealed class ExposureService(
 		if (current is null) return false;
 		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
+		if (IsAbsent(snapshot, current))
+		{
+			// The instance that served this request before died between its HAProxy commit and its MongoDB write.
+			await repository.Delete(id, operationToken);
+			return true;
+		}
+
 		EnsureNotDrifted(snapshot, current);
 		var previousPosition = FindRulePosition(snapshot.Frontends.Single(x => x.Name == current.FrontendName), current);
 		Remove(snapshot, current);
@@ -207,9 +221,32 @@ public sealed class ExposureService(
 
 	private static void EnsureNotDrifted(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
 	{
+		if (IsDrifted(snapshot, exposure)) throw new ResourceConflictException("Exposure drift detected.");
+	}
+
+	private static bool IsDrifted(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
+	{
 		var frontend = snapshot.Frontends.SingleOrDefault(x => x.Name == exposure.FrontendName);
-		if (frontend is null || !frontend.BackendSwitchingRules.Any(x => IsManagedRule(x, exposure)) ||
-		    (exposure.ManagedAclName is not null && !frontend.Acls.Any(x => x.Name == exposure.ManagedAclName))) throw new ResourceConflictException("Exposure drift detected.");
+		return frontend is null || !frontend.BackendSwitchingRules.Any(x => IsManagedRule(x, exposure)) ||
+		       (exposure.ManagedAclName is not null && !frontend.Acls.Any(x => x.Name == exposure.ManagedAclName));
+	}
+
+	/// <summary>Not drifted, and the managed ACL carries the matcher of this very exposure.</summary>
+	private static bool IsApplied(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
+	{
+		if (IsDrifted(snapshot, exposure)) return false;
+		if (exposure.ManagedAclName is null) return true;
+		var expected = ToAcl(exposure.ManagedAclName, exposure.Matcher!);
+		return snapshot.Frontends.Single(x => x.Name == exposure.FrontendName).Acls
+			.Any(acl => acl.Name == expected.Name && acl.Criterion == expected.Criterion && acl.Value == expected.Value);
+	}
+
+	/// <summary>Nothing is left on its frontend. A missing frontend or a rule pointing to another backend is a drift, not an absence.</summary>
+	private static bool IsAbsent(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
+	{
+		var frontend = snapshot.Frontends.SingleOrDefault(x => x.Name == exposure.FrontendName);
+		return frontend is not null &&
+		       !frontend.BackendSwitchingRules.Any(x => x.CondTest == exposure.RuleCondition) && !frontend.Acls.Any(x => x.Name == exposure.ManagedAclName);
 	}
 
 	private static int FindRulePosition(HaproxyFrontendResource frontend, ManagedExposure exposure) => frontend.BackendSwitchingRules.FindIndex(x => IsManagedRule(x, exposure));
