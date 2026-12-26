@@ -9,6 +9,12 @@ namespace Haproxy.Editor.Adapters.MongoDB;
 
 public sealed class MongoAdapterModule : IModule
 {
+	/// <summary>
+	///     The driver waits for an answer without a limit by default: when the primary vanishes without closing its
+	///     connections, every request hangs. With a limit, it retries on the newly elected primary.
+	/// </summary>
+	private static readonly TimeSpan SocketTimeout = TimeSpan.FromSeconds(10);
+
 	public void Load(IServiceCollection services, IConfiguration configuration)
 	{
 		var connectionString = configuration.GetConnectionString("MongoDB") ?? throw new InvalidOperationException("ConnectionStrings:MongoDB is required.");
@@ -17,6 +23,7 @@ public sealed class MongoAdapterModule : IModule
 		services.AddSingleton<IMongoClient>(_ =>
 		{
 			var settings = MongoClientSettings.FromConnectionString(connectionString);
+			if (!connectionString.Contains("socketTimeout", StringComparison.OrdinalIgnoreCase)) settings.SocketTimeout = SocketTimeout;
 			settings.ClusterConfigurator = cluster => cluster.Subscribe(new MongoDbActivityEventSubscriber());
 			return new MongoClient(settings);
 		});

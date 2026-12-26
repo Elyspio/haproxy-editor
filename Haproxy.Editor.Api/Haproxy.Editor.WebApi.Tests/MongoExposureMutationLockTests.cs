@@ -115,6 +115,27 @@ public sealed class MongoExposureMutationLockTests
 		await Should.ThrowAsync<ResourceConflictException>(() => skewed.Acquire());
 	}
 
+	[DockerFact]
+	public async Task Holder_is_told_before_its_lease_can_be_taken_over_when_MongoDB_stops_answering()
+	{
+		await using var mongo = await MongoFixture.Start();
+		var lease = await CreateLock(mongo.Database).Acquire(TestContext.Current.CancellationToken);
+		await mongo.Pause();
+		try
+		{
+			// The lease lasts 400 ms.
+			await Task.Delay(TimeSpan.FromMilliseconds(600), TestContext.Current.CancellationToken);
+			lease.LeaseLost.IsCancellationRequested.ShouldBeTrue();
+			var claim = await Should.ThrowAsync<TimeoutException>(() => CreateLock(mongo.Database).Acquire().WaitAsync(TimeSpan.FromSeconds(3)));
+			claim.Message.ShouldContain("MongoDB did not answer");
+			await lease.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+		}
+		finally
+		{
+			await mongo.Unpause();
+		}
+	}
+
 	private sealed class ShiftedClock(TimeSpan shift) : TimeProvider
 	{
 		public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + shift;
@@ -155,7 +176,22 @@ public sealed class MongoExposureMutationLockTests
 			return new MongoFixture(container, database);
 		}
 
+		public Task Pause() => container.PauseAsync();
+
+		public Task Unpause() => container.UnpauseAsync();
+
 		public ValueTask DisposeAsync() => container.DisposeAsync();
+	}
+}
+
+public sealed class DockerTheoryAttribute : TheoryAttribute
+{
+	public DockerTheoryAttribute(
+		[CallerFilePath] string? sourceFilePath = null,
+		[CallerLineNumber] int sourceLineNumber = -1)
+		: base(sourceFilePath, sourceLineNumber)
+	{
+		if (!DockerFactAttribute.IsDockerAvailable) Skip = "Docker is required for the integration tests on real services.";
 	}
 }
 
