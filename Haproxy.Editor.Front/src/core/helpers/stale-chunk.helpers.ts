@@ -1,20 +1,35 @@
-const LAST_RELOAD_KEY = "haproxy-editor:stale-chunk-reload";
+const RELOADS_KEY = "haproxy-editor:stale-chunk-reloads";
 const RETRY_DELAY_MS = 5_000;
+const MAX_RELOADS = 10;
+const QUIET_PERIOD_MS = 60_000;
+
+type Reloads = { count: number; last: number };
+
+function readReloads(): Reloads {
+	const stored = JSON.parse(sessionStorage.getItem(RELOADS_KEY) ?? "null") as Reloads | null;
+	return stored && Date.now() - stored.last < QUIET_PERIOD_MS ? stored : { count: 0, last: 0 };
+}
 
 /**
  * During a deployment, a page served by one version can ask an instance of the other version for a chunk it does not
- * have. Reloading fetches matching files; a second failure in a row waits, so the reloads stay slow until the
- * deployment is over.
+ * have. Reloading fetches matching files. The next reloads in a row are spaced out, and stop after about 45 seconds: a
+ * chunk that is still missing then is not a deployment in progress.
  */
 export function reloadOnStaleChunk(reload: () => void = () => window.location.reload()) {
+	let scheduled = false;
+
 	const onPreloadError = () => {
-		const elapsed = Date.now() - Number(sessionStorage.getItem(LAST_RELOAD_KEY) ?? 0);
+		const { count } = readReloads();
+		if (scheduled || count >= MAX_RELOADS) return;
+
+		scheduled = true;
 		window.setTimeout(
 			() => {
-				sessionStorage.setItem(LAST_RELOAD_KEY, String(Date.now()));
+				scheduled = false;
+				sessionStorage.setItem(RELOADS_KEY, JSON.stringify({ count: count + 1, last: Date.now() }));
 				reload();
 			},
-			elapsed < 2 * RETRY_DELAY_MS ? RETRY_DELAY_MS : 0
+			count > 0 ? RETRY_DELAY_MS : 0
 		);
 	};
 

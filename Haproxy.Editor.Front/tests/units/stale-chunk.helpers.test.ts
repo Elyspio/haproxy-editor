@@ -34,4 +34,25 @@ describe("reloadOnStaleChunk", () => {
 		vi.advanceTimersByTime(1);
 		expect(reload).toHaveBeenCalledTimes(2);
 	});
+
+	it("schedules one reload when several chunks are missing at once", () => {
+		window.dispatchEvent(new Event("vite:preloadError"));
+		window.dispatchEvent(new Event("vite:preloadError"));
+		vi.advanceTimersByTime(60_000);
+
+		expect(reload).toHaveBeenCalledTimes(1);
+	});
+
+	it("gives up when the chunk stays missing, and starts again after a quiet minute", () => {
+		for (let failure = 0; failure < 20; failure++) {
+			window.dispatchEvent(new Event("vite:preloadError"));
+			vi.advanceTimersByTime(5_000);
+		}
+		expect(reload).toHaveBeenCalledTimes(10);
+
+		vi.advanceTimersByTime(60_000);
+		window.dispatchEvent(new Event("vite:preloadError"));
+		vi.advanceTimersByTime(0);
+		expect(reload).toHaveBeenCalledTimes(11);
+	});
 });
