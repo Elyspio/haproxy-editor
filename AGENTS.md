@@ -87,6 +87,15 @@ This file is for Codex-style agents working in this repository. Prefer non-destr
   - named HTTP clients are registered per declared instance at startup, so adding a cluster or an instance needs an API restart
   - the frontend keeps the selection in `src\view\context\cluster.context.tsx` (localStorage plus a `?cluster=` link) and sends the header through `clusterRequest`; query keys carry the cluster, and the configuration draft remounts when it changes
 
+- The API runs as several instances behind a load balancer without affinity. `TwoInstanceTests` starts two of them on a real Data Plane API and MongoDB.
+  - configuration writes have no lock: the Data Plane API refuses a stale version, and `HaproxyService` turns every form of that refusal into `ResourceConflictException` (HTTP 409)
+  - known limit: a raw push with `skip_version=true` and no `_version` header makes the configuration version go backwards, so a very old draft could match the version again and be accepted
+  - exposure mutations also write MongoDB, so they take the single `MongoExposureMutationLock` lease (45 s, MongoDB server clock). A deletion records `DeletionStarted` before it changes HAProxy, so that a retry after a crash can finish it
+  - the MongoDB client has a 10 s socket timeout (`socketTimeoutMS` in the connection string wins): without it, requests hang when the primary vanishes without closing its connections
+  - semaphores held during a Data Plane API call are per cluster: one hanging HAProxy must not block the others
+  - in-memory caches are per instance: keep them short, and check the configuration version when stale data would be wrong
+  - the MCP transport is stateless: a tool cannot rely on a session
+
 - `Haproxy.Editor.Front` is a React + TanStack Query + Inversify app. There is no Redux.
   - React Router is assembled in `src\view\App.tsx`
   - server state goes through TanStack Query hooks in `src\core\api\queries.ts` and `mutations.ts`

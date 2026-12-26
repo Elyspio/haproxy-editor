@@ -6,6 +6,6 @@ public sealed class RequestValidationException(string message) : ApplicationExce
 
 public sealed class ResourceNotFoundException(string message) : ApplicationExceptionBase(message);
 
-public sealed class ResourceConflictException(string message) : ApplicationExceptionBase(message);
+public sealed class ResourceConflictException(string message, Exception? innerException = null) : ApplicationExceptionBase(message, innerException);
 
 public sealed class UpstreamDependencyException(string message, Exception? innerException = null) : ApplicationExceptionBase(message, innerException);

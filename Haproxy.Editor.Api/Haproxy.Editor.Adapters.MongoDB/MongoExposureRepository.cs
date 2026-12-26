@@ -2,6 +2,9 @@ using Elyspio.Utils.Telemetry;
 using Haproxy.Editor.Abstractions.Data;
 using Haproxy.Editor.Abstractions.Interfaces.Services;
 using Microsoft.Extensions.Logging;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
 
 namespace Haproxy.Editor.Adapters.MongoDB;
@@ -10,6 +13,16 @@ public sealed class MongoExposureRepository : IExposureRepository
 {
 	private readonly IMongoCollection<ManagedExposure> _exposures;
 	private readonly ILogger<MongoExposureRepository> _logger;
+
+	// The driver refuses to read or write a Guid without an explicit representation.
+	static MongoExposureRepository()
+	{
+		BsonClassMap.TryRegisterClassMap<ExposureResource>(map =>
+		{
+			map.AutoMap();
+			map.GetMemberMap(exposure => exposure.Id).SetSerializer(new GuidSerializer(GuidRepresentation.Standard));
+		});
+	}
 
 	public MongoExposureRepository(IMongoDatabase database, ILogger<MongoExposureRepository> logger)
 	{

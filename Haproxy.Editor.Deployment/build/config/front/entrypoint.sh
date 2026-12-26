@@ -49,5 +49,6 @@ find "/usr/share/nginx/html" -type f | while read -r file_path; do
   replace "$file_path" "$PLACEHOLDER" "$EXPOSED_PATH"
 done
 
-nginx -g "daemon off;"
+# exec: without it, sh stays PID 1 and the stop signal never reaches nginx
+exec nginx -g "daemon off;"
 

@@ -430,6 +430,136 @@ public class HaproxyServiceTests : IDisposable
 	}
 
 	[Fact]
+	public async Task GetDashboardSnapshot_reloads_when_another_instance_changed_the_configuration()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		StubReload(client, 60);
+		client.GetHealthAsync(Arg.Any<CancellationToken>()).Returns(new Generated.Health { Haproxy = Generated.HealthHaproxy.Up });
+		client.GetStatsAsync(null, null, null, Arg.Any<CancellationToken>()).Returns(new Generated.Native_stats());
+
+		await service.GetDashboardSnapshot(TestContext.Current.CancellationToken);
+		StubReload(client, 61);
+		client.GetFrontendsAsync(null, true, Arg.Any<CancellationToken>()).Returns([new Generated.Frontend { Name = "fe_new" }]);
+
+		var dashboard = await service.GetDashboardSnapshot(TestContext.Current.CancellationToken);
+
+		dashboard.Alerts.ShouldContain(alert => alert.Id == "frontend-empty-fe_new");
+	}
+
+	[Fact]
+	public async Task SaveConfig_reports_a_transaction_outdated_by_another_writer_as_a_conflict()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		StubTransaction(client, "tx-outdated", 70);
+		client.GetBackendsAsync("tx-outdated", true, Arg.Any<CancellationToken>()).Returns([]);
+		client.CommitTransactionAsync("tx-outdated", Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+			.Returns<Generated.Transaction>(_ => throw ApiError(406));
+
+		await Should.ThrowAsync<ResourceConflictException>(() => service.SaveConfig(EmptySnapshot(70)));
+
+		await client.Received(1).DeleteTransactionAsync("tx-outdated", Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task GetConfig_never_pairs_old_content_with_the_version_of_a_concurrent_commit()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		var version = 80;
+		StubReload(client, version);
+		client.GetConfigurationVersionAsync(null, Arg.Any<CancellationToken>()).Returns(async _ =>
+		{
+			// Slower than the content reads, during which another writer commits.
+			await Task.Yield();
+			return Volatile.Read(ref version);
+		});
+		client.GetGlobalAsync(null, true, Arg.Any<CancellationToken>()).Returns(_ =>
+		{
+			Volatile.Write(ref version, 81);
+			return new Generated.Global();
+		});
+
+		(await service.GetConfig(TestContext.Current.CancellationToken)).Version.ShouldBe(80);
+	}
+
+	[Fact]
+	public async Task A_hanging_cluster_never_blocks_the_dashboard_or_the_saves_of_another_one()
+	{
+		var hanging = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var healthy = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		hanging.GetConfigurationVersionAsync(null, Arg.Any<CancellationToken>())
+			.Returns(call => Task.Delay(Timeout.InfiniteTimeSpan, call.ArgAt<CancellationToken>(1)).ContinueWith(_ => 0, TaskScheduler.Default));
+		StubReload(healthy, 90);
+		StubTransaction(healthy, "tx-healthy", 90);
+		healthy.GetBackendsAsync("tx-healthy", true, Arg.Any<CancellationToken>()).Returns([]);
+		healthy.GetHealthAsync(Arg.Any<CancellationToken>()).Returns(new Generated.Health { Haproxy = Generated.HealthHaproxy.Up });
+		healthy.GetStatsAsync(null, null, null, Arg.Any<CancellationToken>()).Returns(new Generated.Native_stats());
+		var clusters = TestClusters.Context();
+		var clients = Substitute.For<Generated.IHaproxyClientProvider>();
+		clients.Primary(TestClusters.Spu).Returns(hanging);
+		clients.Primary(TestClusters.Pub).Returns(healthy);
+		var service = CreateService(clients, clusters);
+		using var stop = new CancellationTokenSource();
+
+		// The default cluster hangs: its dashboard, and enough reads to use every read slot.
+		var stuck = Enumerable.Range(0, 10).Select(_ => (Task)service.GetConfig(stop.Token)).Append(service.GetDashboardSnapshot(stop.Token)).ToArray();
+		using (clusters.Use(TestClusters.Pub.Id))
+		{
+			await service.GetDashboardSnapshot(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+			await service.SaveConfig(EmptySnapshot(90), TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+		}
+
+		stuck.ShouldAllBe(task => !task.IsCompleted);
+		await stop.CancelAsync();
+	}
+
+	public static TheoryData<Exception> UnreachableErrors() =>
+	[
+		new HttpRequestException("Connection refused"),
+		new TaskCanceledException("The request timed out.", new TimeoutException()),
+	];
+
+	[Theory]
+	[MemberData(nameof(UnreachableErrors))]
+	public async Task An_unreachable_data_plane_is_an_upstream_failure_at_every_step(Exception error)
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		client.GetConfigurationVersionAsync(null, Arg.Any<CancellationToken>()).Returns<int>(_ => throw error);
+		await Should.ThrowAsync<UpstreamDependencyException>(() => service.GetConfig());
+		await Should.ThrowAsync<UpstreamDependencyException>(() => service.GetDashboardSnapshot());
+
+		StubTransaction(client, "tx-unreachable", 95);
+		client.GetBackendsAsync("tx-unreachable", true, Arg.Any<CancellationToken>()).Returns([]);
+		client.ReplaceGlobalAsync(Arg.Any<Generated.Global>(), "tx-unreachable", null, null, false, Arg.Any<CancellationToken>())
+			.Returns<Generated.Global>(_ => throw error);
+		var desired = new HaproxyResourceSnapshot { Version = 95, Global = new HaproxyGlobalResource { Daemon = true } };
+		await Should.ThrowAsync<UpstreamDependencyException>(() => service.SaveConfig(desired));
+		await Should.ThrowAsync<UpstreamDependencyException>(() => service.ValidateConfig(desired));
+	}
+
+	[Fact]
+	public async Task SaveConfig_keeps_the_original_error_when_the_configuration_did_not_move()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		StubReload(client, 97);
+		StubTransaction(client, "tx-invalid", 97);
+		client.GetBackendsAsync("tx-invalid", true, Arg.Any<CancellationToken>()).Returns([]);
+		client.CommitTransactionAsync("tx-invalid", Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+			.Returns<Generated.Transaction>(_ => throw ApiError(400));
+
+		await Should.ThrowAsync<UpstreamDependencyException>(() => service.SaveConfig(EmptySnapshot(97)));
+	}
+
+	private static Generated.ApiException ApiError(int statusCode)
+	{
+		return new Generated.ApiException("error", statusCode, "", new Dictionary<string, IEnumerable<string>>(), null);
+	}
+
+	[Fact]
 	public async Task GetConfig_wraps_data_plane_errors_with_actionable_details()
 	{
 		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
@@ -1023,11 +1153,6 @@ public class HaproxyServiceTests : IDisposable
 
 	private HaproxyService CreateService(Generated.HaproxyClient client)
 	{
-		var services = new ServiceCollection();
-		services.AddFusionCache();
-		var provider = services.BuildServiceProvider();
-		_serviceProviders.Add(provider);
-		var cache = provider.GetRequiredService<IFusionCache>();
 		var cluster = new ClusterConfig
 		{
 			Id = "spu",
@@ -1038,6 +1163,16 @@ public class HaproxyServiceTests : IDisposable
 		clusters.Current.Returns(cluster);
 		var clients = Substitute.For<Generated.IHaproxyClientProvider>();
 		clients.Primary(cluster).Returns(client);
+		return CreateService(clients, clusters);
+	}
+
+	private HaproxyService CreateService(Generated.IHaproxyClientProvider clients, IClusterContext clusters)
+	{
+		var services = new ServiceCollection();
+		services.AddFusionCache();
+		var provider = services.BuildServiceProvider();
+		_serviceProviders.Add(provider);
+		var cache = provider.GetRequiredService<IFusionCache>();
 		return new HaproxyService(
 			clients,
 			clusters,
