@@ -65,4 +65,5 @@ USER 1000
 EXPOSE 5000
 WORKDIR /app
 
-CMD dotnet $ENTRY_DLL
+# exec: without it, sh stays PID 1 and SIGTERM never reaches the application
+CMD exec dotnet $ENTRY_DLL
