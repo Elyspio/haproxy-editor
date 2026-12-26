@@ -430,6 +430,66 @@ public class HaproxyServiceTests : IDisposable
 	}
 
 	[Fact]
+	public async Task GetDashboardSnapshot_reloads_when_another_instance_changed_the_configuration()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		StubReload(client, 60);
+		client.GetHealthAsync(Arg.Any<CancellationToken>()).Returns(new Generated.Health { Haproxy = Generated.HealthHaproxy.Up });
+		client.GetStatsAsync(null, null, null, Arg.Any<CancellationToken>()).Returns(new Generated.Native_stats());
+
+		await service.GetDashboardSnapshot(TestContext.Current.CancellationToken);
+		StubReload(client, 61);
+		client.GetFrontendsAsync(null, true, Arg.Any<CancellationToken>()).Returns([new Generated.Frontend { Name = "fe_new" }]);
+
+		var dashboard = await service.GetDashboardSnapshot(TestContext.Current.CancellationToken);
+
+		dashboard.Alerts.ShouldContain(alert => alert.Id == "frontend-empty-fe_new");
+	}
+
+	[Fact]
+	public async Task SaveConfig_reports_a_transaction_outdated_by_another_writer_as_a_conflict()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		StubTransaction(client, "tx-outdated", 70);
+		client.GetBackendsAsync("tx-outdated", true, Arg.Any<CancellationToken>()).Returns([]);
+		client.CommitTransactionAsync("tx-outdated", Arg.Any<bool?>(), Arg.Any<CancellationToken>())
+			.Returns<Generated.Transaction>(_ => throw ApiError(406));
+
+		await Should.ThrowAsync<ResourceConflictException>(() => service.SaveConfig(EmptySnapshot(70)));
+
+		await client.Received(1).DeleteTransactionAsync("tx-outdated", Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task GetConfig_never_pairs_old_content_with_the_version_of_a_concurrent_commit()
+	{
+		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());
+		var service = CreateService(client);
+		var version = 80;
+		StubReload(client, version);
+		client.GetConfigurationVersionAsync(null, Arg.Any<CancellationToken>()).Returns(async _ =>
+		{
+			// Slower than the content reads, during which another writer commits.
+			await Task.Yield();
+			return Volatile.Read(ref version);
+		});
+		client.GetGlobalAsync(null, true, Arg.Any<CancellationToken>()).Returns(_ =>
+		{
+			Volatile.Write(ref version, 81);
+			return new Generated.Global();
+		});
+
+		(await service.GetConfig(TestContext.Current.CancellationToken)).Version.ShouldBe(80);
+	}
+
+	private static Generated.ApiException ApiError(int statusCode)
+	{
+		return new Generated.ApiException("error", statusCode, "", new Dictionary<string, IEnumerable<string>>(), null);
+	}
+
+	[Fact]
 	public async Task GetConfig_wraps_data_plane_errors_with_actionable_details()
 	{
 		var client = Substitute.For<Generated.HaproxyClient>(new HttpClient());

@@ -221,6 +221,55 @@ public class ExposureServiceTests
 		savedConditions.ShouldBe([null, "host_acl"]);
 	}
 
+	[Fact]
+	public async Task Delete_retried_after_the_instance_died_past_its_haproxy_commit_removes_the_record()
+	{
+		var current = Managed("owner", "fe_main", "be_main");
+		var haproxy = Substitute.For<IHaproxyService>();
+		haproxy.GetConfig(Arg.Any<CancellationToken>()).Returns(Snapshot());
+		var repository = Substitute.For<IExposureRepository>();
+		repository.Get("owner", current.Id, Arg.Any<CancellationToken>()).Returns(current);
+		var service = CreateService(haproxy, repository);
+
+		(await service.Delete("owner", current.Id, TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+		await repository.Received(1).Delete(current.Id, Arg.Any<CancellationToken>());
+		await haproxy.DidNotReceive().SaveConfig(Arg.Any<HaproxyResourceSnapshot>(), Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task Delete_still_refuses_a_rule_that_now_points_to_another_backend()
+	{
+		var current = Managed("owner", "fe_main", "be_main");
+		var haproxy = Substitute.For<IHaproxyService>();
+		haproxy.GetConfig(Arg.Any<CancellationToken>()).Returns(Snapshot(current with { BackendName = "be_other" }));
+		var repository = Substitute.For<IExposureRepository>();
+		repository.Get("owner", current.Id, Arg.Any<CancellationToken>()).Returns(current);
+		var service = CreateService(haproxy, repository);
+
+		await Should.ThrowAsync<ResourceConflictException>(() => service.Delete("owner", current.Id));
+
+		await repository.DidNotReceive().Delete(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+	}
+
+	[Fact]
+	public async Task Replace_retried_after_the_instance_died_past_its_haproxy_commit_records_the_applied_mapping()
+	{
+		var current = Managed("owner", "fe_main", "be_old");
+		var haproxy = Substitute.For<IHaproxyService>();
+		haproxy.GetConfig(Arg.Any<CancellationToken>()).Returns(Snapshot(current with { BackendName = "be_main" }));
+		var repository = Substitute.For<IExposureRepository>();
+		repository.Get("owner", current.Id, Arg.Any<CancellationToken>()).Returns(current);
+		var service = CreateService(haproxy, repository);
+		var request = new ExposureUpsertRequest { FrontendName = "fe_main", BackendName = "be_main", AclReferences = ["host_acl"] };
+
+		(await service.Replace("owner", null, current.Id, request, TestContext.Current.CancellationToken)).ShouldNotBeNull().BackendName.ShouldBe("be_main");
+
+		await repository.Received(1).Replace(Arg.Is<ManagedExposure>(exposure => exposure != null && exposure.BackendName == "be_main"), Arg.Any<CancellationToken>());
+		await haproxy.DidNotReceive().SaveConfig(Arg.Any<HaproxyResourceSnapshot>(), Arg.Any<CancellationToken>());
+		await Should.ThrowAsync<ResourceConflictException>(() => service.Replace("owner", null, current.Id, request with { BackendName = "be_third" }));
+	}
+
 	private static ExposureService CreateService(
 		IHaproxyService? haproxy = null,
 		IExposureRepository? repository = null,

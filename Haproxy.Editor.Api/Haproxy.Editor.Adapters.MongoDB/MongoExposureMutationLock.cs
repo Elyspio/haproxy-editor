@@ -7,11 +7,15 @@ using MongoDB.Driver;
 
 namespace Haproxy.Editor.Adapters.MongoDB;
 
+/// <summary>
+///     One lease for every API instance. Its expiry is set and compared with the MongoDB server clock (<c>$$NOW</c>), so
+///     the clocks of the instances never need to agree. The lease of an instance that dies expires on its own.
+/// </summary>
 public sealed class MongoExposureMutationLock : IExposureMutationLock
 {
 	private const string LockId = "haproxy-config";
-	private static readonly TimeSpan DefaultLeaseDuration = TimeSpan.FromMinutes(2);
-	private static readonly TimeSpan DefaultRenewalInterval = TimeSpan.FromSeconds(30);
+	private static readonly TimeSpan DefaultLeaseDuration = TimeSpan.FromSeconds(45);
+	private static readonly TimeSpan DefaultRenewalInterval = TimeSpan.FromSeconds(15);
 	private readonly IMongoCollection<BsonDocument> _locks;
 	private readonly ILogger<MongoExposureMutationLock> _logger;
 	private readonly TimeProvider _timeProvider;
@@ -44,44 +48,41 @@ public sealed class MongoExposureMutationLock : IExposureMutationLock
 	{
 		using var trace = _logger.Trace();
 		var owner = Guid.NewGuid().ToString("N");
-		var now = _timeProvider.GetUtcNow().UtcDateTime;
-		var filter = Builders<BsonDocument>.Filter.Eq("_id", LockId) &
-		             (Builders<BsonDocument>.Filter.Lte("expiresAt", now) | Builders<BsonDocument>.Filter.Exists("expiresAt", false));
-		var update = Builders<BsonDocument>.Update
-			.SetOnInsert("_id", LockId)
-			.Set("owner", owner)
-			.Set("expiresAt", now.Add(_leaseDuration));
+		var extend = Extend(owner, _leaseDuration);
 
-		BsonDocument? result;
-		try
+		// MongoDB refuses $expr in an upsert filter, hence two steps: take over an expired document, else create it.
+		// The creation filters on this fresh owner, so it collides on _id whenever a live lease exists.
+		var expired = new BsonDocument
 		{
-			result = await _locks.FindOneAndUpdateAsync(
-				filter,
-				update,
-				new FindOneAndUpdateOptions<BsonDocument> { IsUpsert = true, ReturnDocument = ReturnDocument.After },
-				cancellationToken);
-		}
-		catch (MongoWriteException exception) when (exception.WriteError?.Category == ServerErrorCategory.DuplicateKey)
+			{ "_id", LockId },
+			{ "$expr", new BsonDocument("$lte", new BsonArray { "$expiresAt", "$$NOW" }) },
+		};
+		if ((await _locks.UpdateOneAsync(expired, extend, cancellationToken: cancellationToken)).MatchedCount == 0)
 		{
-			throw Conflict();
-		}
-		catch (MongoCommandException exception) when (exception.Code is 11000 or 11001)
-		{
-			throw Conflict();
-		}
-
-		if (result is null || !result.TryGetValue("owner", out var resultOwner) || resultOwner.AsString != owner)
-		{
-			throw Conflict();
+			try
+			{
+				await _locks.UpdateOneAsync(Owned(owner), extend, new UpdateOptions { IsUpsert = true }, cancellationToken);
+			}
+			catch (MongoWriteException exception) when (exception.WriteError?.Category == ServerErrorCategory.DuplicateKey)
+			{
+				throw new ResourceConflictException("Another HAProxy exposure mutation is in progress.");
+			}
 		}
 
 		return new Lease(_locks, owner, _timeProvider, _leaseDuration, _renewalInterval);
 	}
 
-	private static ResourceConflictException Conflict()
-	{
-		return new ResourceConflictException("Another HAProxy exposure mutation is in progress.");
-	}
+	private static BsonDocument Owned(string owner) => new() { { "_id", LockId }, { "owner", owner } };
+
+	private static UpdateDefinition<BsonDocument> Extend(string owner, TimeSpan leaseDuration) => Builders<BsonDocument>.Update.Pipeline(
+		new BsonDocument[]
+		{
+			new("$set", new BsonDocument
+			{
+				{ "owner", owner },
+				{ "expiresAt", new BsonDocument("$add", new BsonArray { "$$NOW", (long)leaseDuration.TotalMilliseconds }) },
+			}),
+		});
 
 	private sealed class Lease : IExposureMutationLease
 	{
@@ -118,9 +119,7 @@ public sealed class MongoExposureMutationLock : IExposureMutationLock
 
 			await _stopRenewal.CancelAsync();
 			await _renewalTask;
-			await _locks.DeleteOneAsync(
-				Builders<BsonDocument>.Filter.Eq("_id", LockId) & Builders<BsonDocument>.Filter.Eq("owner", _owner),
-				CancellationToken.None);
+			await _locks.DeleteOneAsync(Owned(_owner), CancellationToken.None);
 			_stopRenewal.Dispose();
 		}
 
@@ -132,8 +131,8 @@ public sealed class MongoExposureMutationLock : IExposureMutationLock
 				{
 					await Task.Delay(_renewalInterval, _timeProvider, _stopRenewal.Token);
 					var result = await _locks.UpdateOneAsync(
-						Builders<BsonDocument>.Filter.Eq("_id", LockId) & Builders<BsonDocument>.Filter.Eq("owner", _owner),
-						Builders<BsonDocument>.Update.Set("expiresAt", _timeProvider.GetUtcNow().UtcDateTime.Add(_leaseDuration)),
+						Owned(_owner),
+						Extend(_owner, _leaseDuration),
 						cancellationToken: _stopRenewal.Token);
 					if (result.MatchedCount != 1)
 					{

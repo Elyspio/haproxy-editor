@@ -21,6 +21,11 @@ public class HaproxyService : IHaproxyService
 	private const string DashboardCacheKeyPrefix = "haproxy:dashboard:v2:";
 	private const int MaximumConcurrentReads = 8;
 
+	/// <summary>
+	///     Bounds how far the runtime state shown by two API instances can diverge: each one has its own cache.
+	/// </summary>
+	private static readonly TimeSpan DashboardCacheDuration = TimeSpan.FromSeconds(30);
+
 	private readonly IFusionCache _cache;
 	private readonly ILogger<HaproxyService> _logger;
 	private readonly Generated.IHaproxyClientProvider _clients;
@@ -84,16 +89,29 @@ public class HaproxyService : IHaproxyService
 		}
 	}
 
+	/// <summary>
+	///     Another API instance evicts only its own cache when it saves, so an entry built from another configuration
+	///     version is reloaded.
+	/// </summary>
 	private async Task<DashboardSnapshot> GetCachedDashboardSnapshot(CancellationToken cancellationToken)
 	{
-		return await _cache.GetOrSetAsync(
+		var version = await ExecuteDataPlaneCall(
+			"loading HAProxy configuration version",
+			() => ExecuteDataPlaneRead(token => _client.GetConfigurationVersionAsync(null, token), cancellationToken));
+		var cached = await GetOrLoad();
+		if (cached.Version == version) return cached.Snapshot;
+
+		await _cache.RemoveAsync(DashboardCacheKey, token: cancellationToken);
+		return (await GetOrLoad()).Snapshot;
+
+		async Task<(long Version, DashboardSnapshot Snapshot)> GetOrLoad() => await _cache.GetOrSetAsync(
 			DashboardCacheKey,
 			LoadDashboardSnapshot,
-			options => options.SetDurationInfinite(),
+			options => options.SetDuration(DashboardCacheDuration),
 			cancellationToken);
 	}
 
-	private async Task<DashboardSnapshot> LoadDashboardSnapshot(CancellationToken cancellationToken)
+	private async Task<(long Version, DashboardSnapshot Snapshot)> LoadDashboardSnapshot(CancellationToken cancellationToken)
 	{
 		using var _ = _logger.Trace();
 
@@ -114,22 +132,19 @@ public class HaproxyService : IHaproxyService
 		var backends = BuildRuntimeBackends(config, stats, runtimeServers);
 		var alerts = BuildDashboardAlerts(config, health, stats, backends);
 
-		return new DashboardSnapshot
+		return (config.Version, new DashboardSnapshot
 		{
 			Summary = BuildDashboardSummary(config, health, alerts, backends),
 			Alerts = alerts,
 			Backends = backends,
-		};
+		});
 	}
 
 	public async Task<HaproxyResourceSnapshot> SaveConfig(HaproxyResourceSnapshot config, CancellationToken cancellationToken = default)
 	{
 		using var _ = _logger.Trace();
 
-		var transaction = await ExecuteDataPlaneCall(
-			"starting HAProxy transaction",
-			() => _client.StartTransactionAsync(ToClientVersion(config.Version), cancellationToken));
-		var transactionId = GetTransactionId(transaction);
+		var transactionId = await StartTransaction(config.Version, cancellationToken);
 
 		try
 		{
@@ -137,9 +152,7 @@ public class HaproxyService : IHaproxyService
 				"loading HAProxy configuration baseline",
 				() => LoadSnapshot(transactionId, cancellationToken));
 			await ApplySnapshot(config, baseline, transactionId, cancellationToken);
-			await ExecuteDataPlaneCall(
-				"committing HAProxy transaction",
-				() => _client.CommitTransactionAsync(transactionId, cancellationToken: cancellationToken));
+			await CommitTransaction(transactionId, cancellationToken);
 		}
 		catch (Generated.ApiException exception)
 		{
@@ -176,10 +189,7 @@ public class HaproxyService : IHaproxyService
 	{
 		using var _ = _logger.Trace();
 
-		var transaction = await ExecuteDataPlaneCall(
-			"starting HAProxy transaction",
-			() => _client.StartTransactionAsync(ToClientVersion(config.Version), cancellationToken));
-		var transactionId = GetTransactionId(transaction);
+		var transactionId = await StartTransaction(config.Version, cancellationToken);
 
 		try
 		{
@@ -215,13 +225,15 @@ public class HaproxyService : IHaproxyService
 	{
 		using var _ = _logger.Trace();
 
-		var versionTask = ExecuteDataPlaneRead(token => _client.GetConfigurationVersionAsync(transactionId, token), cancellationToken);
+		// Read before the content: if another writer commits during this load, the content is newer than the version
+		// and saving it is refused. The other order would silently undo that writer's change.
+		var version = await ExecuteDataPlaneRead(token => _client.GetConfigurationVersionAsync(transactionId, token), cancellationToken);
 		var globalTask = ExecuteDataPlaneRead(token => _client.GetGlobalAsync(transactionId, true, token), cancellationToken);
 		var defaultsTask = LoadCollection(token => _client.GetDefaultsSectionsAsync(transactionId, true, token), cancellationToken);
 		var frontendsTask = LoadCollection(token => _client.GetFrontendsAsync(transactionId, true, token), cancellationToken);
 		var backendsTask = LoadCollection(token => _client.GetBackendsAsync(transactionId, true, token), cancellationToken);
 
-		await Task.WhenAll(versionTask, globalTask, defaultsTask, frontendsTask, backendsTask);
+		await Task.WhenAll(globalTask, defaultsTask, frontendsTask, backendsTask);
 
 		var builtFrontendsTask = BuildFrontends(await frontendsTask, transactionId, cancellationToken);
 		var builtBackendsTask = BuildBackends(await backendsTask, transactionId, cancellationToken);
@@ -231,7 +243,7 @@ public class HaproxyService : IHaproxyService
 
 		return new HaproxyResourceSnapshot
 		{
-			Version = await versionTask,
+			Version = version,
 			Global = ToResource(await globalTask),
 			Defaults = (await defaultsTask)
 				.Select(ToResource)
@@ -884,6 +896,44 @@ public class HaproxyService : IHaproxyService
 				transactionId,
 				cancellationToken: cancellationToken);
 		}
+	}
+
+	/// <summary>
+	///     The Data Plane API arbitrates concurrent writers, whichever API instance they use: it refuses a transaction
+	///     on a stale version (409), and the commit of a transaction that another commit outdated (406).
+	/// </summary>
+	private async Task<string> StartTransaction(long version, CancellationToken cancellationToken)
+	{
+		try
+		{
+			var transaction = await ExecuteDataPlaneCall(
+				"starting HAProxy transaction",
+				() => _client.StartTransactionAsync(ToClientVersion(version), cancellationToken));
+			return GetTransactionId(transaction);
+		}
+		catch (UpstreamDependencyException exception) when (exception.InnerException is Generated.ApiException { StatusCode: 409 })
+		{
+			throw ConfigurationChanged(exception);
+		}
+	}
+
+	private async Task CommitTransaction(string transactionId, CancellationToken cancellationToken)
+	{
+		try
+		{
+			await ExecuteDataPlaneCall(
+				"committing HAProxy transaction",
+				() => _client.CommitTransactionAsync(transactionId, cancellationToken: cancellationToken));
+		}
+		catch (UpstreamDependencyException exception) when (exception.InnerException is Generated.ApiException { StatusCode: 406 })
+		{
+			throw ConfigurationChanged(exception);
+		}
+	}
+
+	private static ResourceConflictException ConfigurationChanged(Exception exception)
+	{
+		return new("The HAProxy configuration changed since it was loaded. Reload it, then apply the change again.", exception);
 	}
 
 	private async Task TryDeleteTransaction(string transactionId)
