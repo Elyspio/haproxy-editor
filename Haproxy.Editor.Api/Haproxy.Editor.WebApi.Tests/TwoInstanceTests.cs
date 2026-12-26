@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -130,6 +131,37 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 		(await Save(stack.B, config)).StatusCode.ShouldBe(HttpStatusCode.OK);
 	}
 
+	public enum Competitor
+	{
+		DirectWrite,
+		RawPush,
+		Transaction,
+	}
+
+	[DockerTheory]
+	[InlineData("/config", Competitor.DirectWrite, "PUT", "/transactions/")]
+	[InlineData("/config", Competitor.RawPush, "PUT", "/transactions/")]
+	[InlineData("/config", Competitor.Transaction, "PUT", "/transactions/")]
+	[InlineData("/config", Competitor.Transaction, "GET", "transaction_id=")]
+	[InlineData("/config", Competitor.Transaction, "POST", "/configuration/backends?")]
+	[InlineData("/config/validate", Competitor.Transaction, "GET", "transaction_id=")]
+	[InlineData("/config/validate", Competitor.Transaction, "POST", "/configuration/backends?")]
+	public async Task A_competing_write_at_any_step_of_a_save_is_reported_as_a_conflict(string path, Competitor competitor, string method, string url)
+	{
+		var name = $"mid_{Guid.NewGuid():N}";
+		var config = await GetConfig(stack.Raced);
+		config.Backends.Add(new HaproxyBackendResource { Name = name, Mode = "http" });
+		stack.Race.Before(method, url, () => stack.Write(competitor, config.Version, $"{name}_winner"));
+
+		using var request = new HttpRequestMessage(path == "/config" ? HttpMethod.Put : HttpMethod.Post, path) { Content = JsonContent.Create(config) };
+		using var response = await stack.Raced.SendAsync(request, Token);
+
+		var body = await response.Content.ReadAsStringAsync(Token);
+		response.StatusCode.ShouldBe(HttpStatusCode.Conflict, body);
+		body.ShouldContain("Reload");
+		(await GetConfig(stack.A)).Backends.ShouldNotContain(backend => backend.Name == name);
+	}
+
 	private static object Exposure(string host) => new
 	{
 		frontendName = "fe_main", backendName = "be_main", matcher = new { type = ExposureMatcherType.Host, value = host },
@@ -246,6 +278,33 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 		public HttpClient B { get; private set; } = null!;
 		public HttpClient DataPlane { get; private set; } = null!;
 
+		/// <summary>A third instance, whose Data Plane API calls can be raced by another writer at a chosen step.</summary>
+		public HttpClient Raced { get; private set; } = null!;
+		public RaceHook Race { get; } = new();
+
+		public async Task Write(Competitor competitor, long version, string backend)
+		{
+			const string configuration = "services/haproxy/configuration";
+			using var content = competitor == Competitor.RawPush
+				? new StringContent(await DataPlane.GetStringAsync($"{configuration}/raw") + $"\nbackend {backend}\n  mode http\n", Encoding.UTF8, "text/plain")
+				: (HttpContent)JsonContent.Create(new { name = backend });
+			switch (competitor)
+			{
+				case Competitor.DirectWrite:
+					(await DataPlane.PostAsync($"{configuration}/backends?version={version}", content)).EnsureSuccessStatusCode();
+					break;
+				case Competitor.RawPush:
+					(await DataPlane.PostAsync($"{configuration}/raw?version={version}", content)).EnsureSuccessStatusCode();
+					break;
+				case Competitor.Transaction:
+					var started = await DataPlane.PostAsync($"services/haproxy/transactions?version={version}", null);
+					var id = (await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
+					(await DataPlane.PostAsync($"{configuration}/backends?transaction_id={id}", content)).EnsureSuccessStatusCode();
+					(await DataPlane.PutAsync($"services/haproxy/transactions/{id}", null)).EnsureSuccessStatusCode();
+					break;
+			}
+		}
+
 		public async ValueTask InitializeAsync()
 		{
 			if (!DockerFactAttribute.IsDockerAvailable) return;
@@ -258,6 +317,7 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 
 			A = Start(dataPlaneUrl);
 			B = Start(dataPlaneUrl);
+			Raced = Start(dataPlaneUrl, Race);
 		}
 
 		public async ValueTask DisposeAsync()
@@ -268,7 +328,7 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 			await _mongo.DisposeAsync();
 		}
 
-		private HttpClient Start(string dataPlaneUrl)
+		private HttpClient Start(string dataPlaneUrl, RaceHook? race = null)
 		{
 			var instance = new Instance(new Dictionary<string, string>
 			{
@@ -276,13 +336,48 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 				["App:DataPlaneApi:Username"] = Username,
 				["App:DataPlaneApi:Password"] = Password,
 				["ConnectionStrings:MongoDB"] = $"mongodb://localhost:{_mongo.GetMappedPublicPort(27017)}/two-instances",
-			});
+			}, race);
 			_instances.Add(instance);
 			return instance.CreateAuthenticatedClient();
 		}
 	}
 
-	private sealed class Instance(IReadOnlyDictionary<string, string> settings) : WebApplicationFactory<Program>
+	/// <summary>Runs an action once, just before the first Data Plane API call that matches.</summary>
+	public sealed class RaceHook
+	{
+		private (string Method, string Url, Func<Task> Action)? _next;
+
+		public void Before(string method, string url, Func<Task> action) => _next = (method, url, action);
+
+		public DelegatingHandler CreateHandler() => new Handler(this);
+
+		private sealed class Handler(RaceHook hook) : DelegatingHandler
+		{
+			private static readonly SemaphoreSlim Gate = new(1, 1);
+
+			protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+			{
+				// The gate also holds the parallel reads back until the competing write is done.
+				await Gate.WaitAsync(cancellationToken);
+				try
+				{
+					if (hook._next is { } next && request.Method.Method == next.Method && request.RequestUri!.ToString().Contains(next.Url, StringComparison.Ordinal))
+					{
+						hook._next = null;
+						await next.Action();
+					}
+				}
+				finally
+				{
+					Gate.Release();
+				}
+
+				return await base.SendAsync(request, cancellationToken);
+			}
+		}
+	}
+
+	private sealed class Instance(IReadOnlyDictionary<string, string> settings, RaceHook? race) : WebApplicationFactory<Program>
 	{
 		private const string Issuer = "https://issuer.example.test";
 		private const string Client = "test-mcp";
@@ -326,6 +421,12 @@ public sealed class TwoInstanceTests(TwoInstanceTests.Stack stack) : IClassFixtu
 			// Signed by a local key instead of the identity provider; every other check of Program.cs still applies.
 			builder.ConfigureTestServices(services =>
 			{
+				if (race is not null)
+				{
+					services.ConfigureAll<HttpClientFactoryOptions>(options =>
+						options.HttpMessageHandlerBuilderActions.Add(handlers => handlers.AdditionalHandlers.Add(race.CreateHandler())));
+				}
+
 				foreach (var scheme in new[] { "Bearer", "McpBearer" })
 				{
 					services.Configure<JwtBearerOptions>(scheme, options =>

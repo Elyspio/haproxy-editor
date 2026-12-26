@@ -88,9 +88,10 @@ public sealed class ExposureService(
 		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
 		var next = BuildManaged(id, ownerClientId, subjectId, request, current.CreatedAt, ClusterOf(current));
-		if (IsDrifted(snapshot, current) && IsApplied(snapshot, next))
+		if (next.ManagedAclName is not null && IsDrifted(snapshot, current) && IsApplied(snapshot, next))
 		{
-			// The instance that served this request before died between its HAProxy commit and its MongoDB write.
+			// The instance that served this request before died between its HAProxy commit and its MongoDB write. The
+			// managed ACL carries this id; without one, the rule could belong to another record.
 			await repository.Replace(next, operationToken);
 			return ToResource(next);
 		}
@@ -101,6 +102,13 @@ public sealed class ExposureService(
 		EnsureNoDuplicateRule(snapshot, next);
 		Apply(snapshot, next, previousPosition);
 		operationToken.ThrowIfCancellationRequested();
+		if (current.DeletionStarted)
+		{
+			// An earlier deletion failed. Its intent must not outlive this replace if the instance dies halfway.
+			current = current with { DeletionStarted = false };
+			await repository.Replace(current, operationToken);
+		}
+
 		var savedSnapshot = await haproxyService.SaveConfig(snapshot, operationToken);
 		try
 		{
@@ -130,7 +138,7 @@ public sealed class ExposureService(
 		if (current is null) return false;
 		using var cluster = clusters.Use(ClusterOf(current));
 		var snapshot = await haproxyService.GetConfig(operationToken);
-		if (IsAbsent(snapshot, current))
+		if (current.DeletionStarted && IsAbsent(snapshot, current))
 		{
 			// The instance that served this request before died between its HAProxy commit and its MongoDB write.
 			await repository.Delete(id, operationToken);
@@ -141,6 +149,7 @@ public sealed class ExposureService(
 		var previousPosition = FindRulePosition(snapshot.Frontends.Single(x => x.Name == current.FrontendName), current);
 		Remove(snapshot, current);
 		operationToken.ThrowIfCancellationRequested();
+		if (!current.DeletionStarted) await repository.Replace(current with { DeletionStarted = true }, operationToken);
 		var savedSnapshot = await haproxyService.SaveConfig(snapshot, operationToken);
 		try
 		{
@@ -235,18 +244,16 @@ public sealed class ExposureService(
 	private static bool IsApplied(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
 	{
 		if (IsDrifted(snapshot, exposure)) return false;
-		if (exposure.ManagedAclName is null) return true;
-		var expected = ToAcl(exposure.ManagedAclName, exposure.Matcher!);
+		var expected = ToAcl(exposure.ManagedAclName!, exposure.Matcher!);
 		return snapshot.Frontends.Single(x => x.Name == exposure.FrontendName).Acls
 			.Any(acl => acl.Name == expected.Name && acl.Criterion == expected.Criterion && acl.Value == expected.Value);
 	}
 
-	/// <summary>Nothing is left on its frontend. A missing frontend or a rule pointing to another backend is a drift, not an absence.</summary>
+	/// <summary>Nothing is left of it. A rule that points to another backend, or an ACL on another frontend, is a drift.</summary>
 	private static bool IsAbsent(HaproxyResourceSnapshot snapshot, ManagedExposure exposure)
 	{
-		var frontend = snapshot.Frontends.SingleOrDefault(x => x.Name == exposure.FrontendName);
-		return frontend is not null &&
-		       !frontend.BackendSwitchingRules.Any(x => x.CondTest == exposure.RuleCondition) && !frontend.Acls.Any(x => x.Name == exposure.ManagedAclName);
+		return !snapshot.Frontends.Any(frontend => frontend.Acls.Any(acl => acl.Name == exposure.ManagedAclName) ||
+		                                           (frontend.Name == exposure.FrontendName && frontend.BackendSwitchingRules.Any(rule => rule.CondTest == exposure.RuleCondition)));
 	}
 
 	private static int FindRulePosition(HaproxyFrontendResource frontend, ManagedExposure exposure) => frontend.BackendSwitchingRules.FindIndex(x => IsManagedRule(x, exposure));

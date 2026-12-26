@@ -61,6 +61,12 @@ public sealed record ManagedExposure : ExposureResource
 	public string? SubjectId { get; init; }
 	public string? ManagedAclName { get; init; }
 	public required string RuleCondition { get; init; }
+
+	/// <summary>
+	///     Set before a deletion changes HAProxy. If the instance dies before it removes the record, a retry can tell this
+	///     deletion from an interrupted replace, whose rule may still be somewhere in HAProxy.
+	/// </summary>
+	public bool DeletionStarted { get; init; }
 }
 
 public sealed record ExposureDiscoveryResource

@@ -3,6 +3,7 @@ using Haproxy.Editor.Abstractions.Data;
 using Haproxy.Editor.Abstractions.Exceptions;
 using Haproxy.Editor.Abstractions.Interfaces.Services;
 using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.Serialization;
 using ZiggyCreatures.Caching.Fusion;
@@ -30,8 +31,10 @@ public class HaproxyService : IHaproxyService
 	private readonly ILogger<HaproxyService> _logger;
 	private readonly Generated.IHaproxyClientProvider _clients;
 	private readonly IClusterContext _clusters;
-	private readonly SemaphoreSlim _dashboardCacheGate = new(1, 1);
-	private readonly SemaphoreSlim _readLimiter = new(MaximumConcurrentReads, MaximumConcurrentReads);
+
+	// One per cluster: these are held during Data Plane API calls, and a cluster that hangs must not block the others.
+	private readonly ConcurrentDictionary<string, SemaphoreSlim> _dashboardCacheGates = new();
+	private readonly ConcurrentDictionary<string, SemaphoreSlim> _readLimiters = new();
 
 	private readonly ISchemaService _schema;
 
@@ -56,6 +59,11 @@ public class HaproxyService : IHaproxyService
 
 	private string DashboardCacheKey => DashboardCacheKeyPrefix + _clusters.Current.Id;
 
+	private SemaphoreSlim DashboardCacheGate => _dashboardCacheGates.GetOrAdd(_clusters.Current.Id, _ => new SemaphoreSlim(1, 1));
+
+	private SemaphoreSlim ReadLimiter => _readLimiters.GetOrAdd(
+		_clusters.Current.Id, _ => new SemaphoreSlim(MaximumConcurrentReads, MaximumConcurrentReads));
+
 	public async Task<HaproxyResourceSnapshot> GetConfig(CancellationToken cancellationToken = default)
 	{
 		using var _ = _logger.Trace();
@@ -64,20 +72,22 @@ public class HaproxyService : IHaproxyService
 
 	public async Task<DashboardSnapshot> GetDashboardSnapshot(CancellationToken cancellationToken = default)
 	{
-		await _dashboardCacheGate.WaitAsync(cancellationToken);
+		var gate = DashboardCacheGate;
+		await gate.WaitAsync(cancellationToken);
 		try
 		{
 			return await GetCachedDashboardSnapshot(cancellationToken);
 		}
 		finally
 		{
-			_dashboardCacheGate.Release();
+			gate.Release();
 		}
 	}
 
 	public async Task<DashboardSnapshot> RefreshDashboardSnapshot(CancellationToken cancellationToken = default)
 	{
-		await _dashboardCacheGate.WaitAsync(cancellationToken);
+		var gate = DashboardCacheGate;
+		await gate.WaitAsync(cancellationToken);
 		try
 		{
 			await _cache.RemoveAsync(DashboardCacheKey, token: cancellationToken);
@@ -85,7 +95,7 @@ public class HaproxyService : IHaproxyService
 		}
 		finally
 		{
-			_dashboardCacheGate.Release();
+			gate.Release();
 		}
 	}
 
@@ -151,17 +161,18 @@ public class HaproxyService : IHaproxyService
 			var baseline = await ExecuteDataPlaneCall(
 				"loading HAProxy configuration baseline",
 				() => LoadSnapshot(transactionId, cancellationToken));
-			await ApplySnapshot(config, baseline, transactionId, cancellationToken);
+			await ExecuteDataPlaneCall("saving HAProxy configuration", async () =>
+			{
+				await ApplySnapshot(config, baseline, transactionId, cancellationToken);
+				return true;
+			});
 			await CommitTransaction(transactionId, cancellationToken);
 		}
-		catch (Generated.ApiException exception)
+		catch (Exception exception)
 		{
+			var changed = await IsCausedByAnotherWriter(exception, config.Version, cancellationToken);
 			await TryDeleteTransaction(transactionId);
-			throw CreateDataPlaneException("saving HAProxy configuration", exception);
-		}
-		catch
-		{
-			await TryDeleteTransaction(transactionId);
+			if (changed) throw ConfigurationChanged(exception);
 			throw;
 		}
 
@@ -174,14 +185,15 @@ public class HaproxyService : IHaproxyService
 
 	private async Task InvalidateDashboardCache()
 	{
-		await _dashboardCacheGate.WaitAsync(CancellationToken.None);
+		var gate = DashboardCacheGate;
+		await gate.WaitAsync(CancellationToken.None);
 		try
 		{
 			await _cache.RemoveAsync(DashboardCacheKey, token: CancellationToken.None);
 		}
 		finally
 		{
-			_dashboardCacheGate.Release();
+			gate.Release();
 		}
 	}
 
@@ -199,13 +211,15 @@ public class HaproxyService : IHaproxyService
 			await ApplySnapshot(config, baseline, transactionId, cancellationToken);
 			return new ValidationResult(true);
 		}
-		catch (Generated.ApiException exception)
+		catch (Exception exception) when (exception is Generated.ApiException or UpstreamDependencyException)
 		{
-			return new ValidationResult(false, BuildDataPlaneErrorMessage("validating HAProxy configuration", exception));
+			if (await IsCausedByAnotherWriter(exception, config.Version, cancellationToken)) throw ConfigurationChanged(exception);
+			if (exception is not Generated.ApiException refusal) throw;
+			return new ValidationResult(false, BuildDataPlaneErrorMessage("validating HAProxy configuration", refusal));
 		}
-		catch (UpstreamDependencyException)
+		catch (Exception exception) when (IsUnreachable(exception))
 		{
-			throw;
+			throw CreateUnreachableException("validating HAProxy configuration", exception);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
@@ -900,7 +914,8 @@ public class HaproxyService : IHaproxyService
 
 	/// <summary>
 	///     The Data Plane API arbitrates concurrent writers, whichever API instance they use: it refuses a transaction
-	///     on a stale version (409), and the commit of a transaction that another commit outdated (406).
+	///     on a stale version (409), and the commit of a transaction outdated by another transaction (406) or by a direct
+	///     write (409). In between, see <see cref="IsCausedByAnotherWriter" />.
 	/// </summary>
 	private async Task<string> StartTransaction(long version, CancellationToken cancellationToken)
 	{
@@ -925,9 +940,29 @@ public class HaproxyService : IHaproxyService
 				"committing HAProxy transaction",
 				() => _client.CommitTransactionAsync(transactionId, cancellationToken: cancellationToken));
 		}
-		catch (UpstreamDependencyException exception) when (exception.InnerException is Generated.ApiException { StatusCode: 406 })
+		catch (UpstreamDependencyException exception) when (exception.InnerException is Generated.ApiException { StatusCode: 406 or 409 })
 		{
 			throw ConfigurationChanged(exception);
+		}
+	}
+
+	/// <summary>
+	///     A commit by another writer drops the open transactions: the next call then fails with an ordinary client error
+	///     ("transaction does not exist"). Only the configuration version tells it apart from a refused change.
+	/// </summary>
+	private async Task<bool> IsCausedByAnotherWriter(Exception exception, long version, CancellationToken cancellationToken)
+	{
+		var refusal = exception as Generated.ApiException ?? exception.InnerException as Generated.ApiException;
+		if (refusal is not { StatusCode: >= 400 and < 500 }) return false;
+
+		try
+		{
+			return await ExecuteDataPlaneRead(token => _client.GetConfigurationVersionAsync(null, token), cancellationToken) != version;
+		}
+		catch (Exception failure) when (failure is Generated.ApiException or HttpRequestException or OperationCanceledException)
+		{
+			_logger.LogWarning(failure, "Could not read the HAProxy configuration version after a refused call");
+			return false;
 		}
 	}
 
@@ -951,6 +986,17 @@ public class HaproxyService : IHaproxyService
 	private static UpstreamDependencyException CreateDataPlaneException(string operation, Generated.ApiException exception)
 	{
 		return new(BuildDataPlaneErrorMessage(operation, exception), exception);
+	}
+
+	private static UpstreamDependencyException CreateUnreachableException(string operation, Exception exception)
+	{
+		return new($"HAProxy Data Plane API unreachable while {operation}: {exception.Message}", exception);
+	}
+
+	/// <summary>A refused connection, or the timeout of the HTTP client; not a cancellation asked by the caller.</summary>
+	private static bool IsUnreachable(Exception exception)
+	{
+		return exception is HttpRequestException or OperationCanceledException { InnerException: TimeoutException };
 	}
 
 	private static string BuildDataPlaneErrorMessage(string operation, Generated.ApiException exception)
@@ -977,20 +1023,25 @@ public class HaproxyService : IHaproxyService
 		{
 			throw CreateDataPlaneException(operation, exception);
 		}
+		catch (Exception exception) when (IsUnreachable(exception))
+		{
+			throw CreateUnreachableException(operation, exception);
+		}
 	}
 
 	private async Task<T> ExecuteDataPlaneRead<T>(
 		Func<CancellationToken, Task<T>> action,
 		CancellationToken cancellationToken)
 	{
-		await _readLimiter.WaitAsync(cancellationToken);
+		var limiter = ReadLimiter;
+		await limiter.WaitAsync(cancellationToken);
 		try
 		{
 			return await action(cancellationToken);
 		}
 		finally
 		{
-			_readLimiter.Release();
+			limiter.Release();
 		}
 	}
 
